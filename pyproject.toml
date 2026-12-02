@@ -1,0 +1,15 @@
+[project]
+name = "netpulse"
+version = "0.1.0"
+description = "NetPulse FastAPI application"
+requires-python = ">=3.12"
+dependencies = [
+    "fastapi",
+    "uvicorn",
+    "pydantic",
+]
+
+[dependency-groups]
+dev = [
+    "pytest",
+]
