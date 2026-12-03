@@ -1,6 +1,6 @@
 from fastapi import APIRouter
 
-from app.container import device_service
+from app.container import DeviceServiceDependency
 from app.models import DeviceCreate, DeviceResponse, DeviceSummary, StatusUpdate
 from app.services.probe import simulate_device_probe
 
@@ -8,7 +8,7 @@ router = APIRouter(prefix="/devices", tags=["devices"])
 
 
 @router.get("", response_model=list[DeviceResponse])
-def list_devices() -> list[DeviceResponse]:
+def list_devices(device_service: DeviceServiceDependency) -> list[DeviceResponse]:
     return device_service.list()
 
 
@@ -18,12 +18,14 @@ def list_devices() -> list[DeviceResponse]:
     status_code=201,
     responses={409: {"description": "Device ID already exists"}},
 )
-def create_device(payload: DeviceCreate) -> DeviceResponse:
+def create_device(
+    payload: DeviceCreate, device_service: DeviceServiceDependency
+) -> DeviceResponse:
     return device_service.register(payload)
 
 
 @router.get("/summary", response_model=DeviceSummary)
-def get_device_summary() -> DeviceSummary:
+def get_device_summary(device_service: DeviceServiceDependency) -> DeviceSummary:
     return device_service.get_device_summary()
 
 
@@ -32,7 +34,7 @@ def get_device_summary() -> DeviceSummary:
     response_model=DeviceResponse,
     responses={404: {"description": "Device not found"}},
 )
-def get_device(device_id: str) -> DeviceResponse:
+def get_device(device_id: str, device_service: DeviceServiceDependency) -> DeviceResponse:
     return device_service.get(device_id)
 
 
@@ -40,7 +42,9 @@ def get_device(device_id: str) -> DeviceResponse:
     "/{device_id}/probe",
     responses={404: {"description": "Device not found"}},
 )
-async def probe_device(device_id: str) -> dict[str, str | bool]:
+async def probe_device(
+    device_id: str, device_service: DeviceServiceDependency
+) -> dict[str, str | bool]:
     device_service.get(device_id)
     return await simulate_device_probe(device_id)
 
@@ -50,5 +54,7 @@ async def probe_device(device_id: str) -> dict[str, str | bool]:
     response_model=DeviceResponse,
     responses={404: {"description": "Device not found"}},
 )
-def update_device_status(device_id: str, payload: StatusUpdate) -> DeviceResponse:
+def update_device_status(
+    device_id: str, payload: StatusUpdate, device_service: DeviceServiceDependency
+) -> DeviceResponse:
     return device_service.update_status(device_id, payload.status)
