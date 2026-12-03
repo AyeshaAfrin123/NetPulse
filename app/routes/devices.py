@@ -1,8 +1,8 @@
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter
 
 from app.container import device_service
-from app.models import DeviceCreate, DeviceResponse, StatusUpdate
-from app.services.device_service import DeviceAlreadyExistsError, DeviceNotFoundError
+from app.models import DeviceCreate, DeviceResponse, DeviceSummary, StatusUpdate
+from app.services.probe import simulate_device_probe
 
 router = APIRouter(prefix="/devices", tags=["devices"])
 
@@ -19,10 +19,12 @@ def list_devices() -> list[DeviceResponse]:
     responses={409: {"description": "Device ID already exists"}},
 )
 def create_device(payload: DeviceCreate) -> DeviceResponse:
-    try:
-        return device_service.register(payload)
-    except DeviceAlreadyExistsError as error:
-        raise HTTPException(status_code=409, detail=str(error)) from error
+    return device_service.register(payload)
+
+
+@router.get("/summary", response_model=DeviceSummary)
+def get_device_summary() -> DeviceSummary:
+    return device_service.get_device_summary()
 
 
 @router.get(
@@ -31,10 +33,16 @@ def create_device(payload: DeviceCreate) -> DeviceResponse:
     responses={404: {"description": "Device not found"}},
 )
 def get_device(device_id: str) -> DeviceResponse:
-    try:
-        return device_service.get(device_id)
-    except DeviceNotFoundError as error:
-        raise HTTPException(status_code=404, detail=str(error)) from error
+    return device_service.get(device_id)
+
+
+@router.get(
+    "/{device_id}/probe",
+    responses={404: {"description": "Device not found"}},
+)
+async def probe_device(device_id: str) -> dict[str, str | bool]:
+    device_service.get(device_id)
+    return await simulate_device_probe(device_id)
 
 
 @router.patch(
@@ -43,7 +51,4 @@ def get_device(device_id: str) -> DeviceResponse:
     responses={404: {"description": "Device not found"}},
 )
 def update_device_status(device_id: str, payload: StatusUpdate) -> DeviceResponse:
-    try:
-        return device_service.update_status(device_id, payload.status)
-    except DeviceNotFoundError as error:
-        raise HTTPException(status_code=404, detail=str(error)) from error
+    return device_service.update_status(device_id, payload.status)

@@ -2,9 +2,8 @@
 
 from typing import Literal
 
-from app.models import AlertResponse, Device, DeviceResponse, StatusUpdate
-
-DeviceRecord = Device | DeviceResponse
+from app.models import AlertResponse, DeviceResponse, StatusUpdate
+from app.repositories.contracts import DeviceRecord
 
 
 class InMemoryDeviceRepository:

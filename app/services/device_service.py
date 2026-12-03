@@ -6,8 +6,8 @@ from typing import Literal
 from uuid import uuid4
 
 from app.events import EventBus, create_offline_alert
-from app.models import AlertResponse, DeviceCreate, DeviceResponse
-from app.repositories.device_repository import InMemoryDeviceRepository
+from app.models import AlertResponse, DeviceCreate, DeviceResponse, DeviceSummary
+from app.repositories.contracts import DeviceRepository
 
 
 class DeviceAlreadyExistsError(Exception):
@@ -21,7 +21,7 @@ class DeviceNotFoundError(Exception):
 class DeviceService:
     def __init__(
         self,
-        repository: InMemoryDeviceRepository,
+        repository: DeviceRepository,
         event_bus: EventBus | None = None,
     ) -> None:
         self.repository = repository
@@ -48,6 +48,20 @@ class DeviceService:
         if any(not isinstance(device, DeviceResponse) for device in devices):
             raise TypeError("Repository contains an invalid device record")
         return devices
+
+    def get_device_summary(self) -> DeviceSummary:
+        devices = self.list()
+        status_counts = {"online": 0, "offline": 0}
+        device_types = set()
+        for device in devices:
+            status_counts[device.status] += 1
+            device_types.add(device.device_type)
+        return DeviceSummary(
+            total_devices=len(devices),
+            online_count=status_counts["online"],
+            offline_count=status_counts["offline"],
+            device_types=sorted(device_types),
+        )
 
     def get(self, device_id: str) -> DeviceResponse:
         device = self.repository.get_device(device_id)

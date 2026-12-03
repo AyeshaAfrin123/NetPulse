@@ -6,7 +6,7 @@ from typing import Any
 from uuid import uuid4
 
 from app.models import AlertResponse
-from app.repositories.device_repository import InMemoryDeviceRepository
+from app.repositories.contracts import DeviceRepository
 
 
 class EventBus:
@@ -26,7 +26,7 @@ class EventBus:
 
 
 def create_offline_alert(
-    repository: InMemoryDeviceRepository,
+    repository: DeviceRepository,
     device_id: str,
 ) -> None:
     alert = AlertResponse(
