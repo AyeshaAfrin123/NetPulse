@@ -51,8 +51,17 @@ Application request logs omit query strings and bodies.
 `GET /devices/summary` returns device totals, online and offline counts, and
 sorted unique device types. The `summary` path is reserved for this endpoint.
 
+`POST /devices` requires a nonblank `name`, `device_type` (`router`, `switch`,
+or `server`), and valid IPv4 `ip_address`. `status` defaults to `online` and
+may be `online` or `offline`. `device_id` is optional; when omitted or empty,
+the server generates a UUID. A successful registration returns HTTP 201 and
+the complete device. An existing device ID returns HTTP 409; invalid input
+returns HTTP 422. Names and IP addresses are not required to be unique.
+
 `GET /devices` returns a JSON list and accepts optional `status`, `device_type`,
-and `search` filters. Results are sorted by device ID before pagination.
+and `search` filters. Search is a case-insensitive substring match across device
+ID, name, type, IP address, and status; surrounding whitespace is ignored.
+Filters can be combined. Results are sorted by device ID before pagination.
 `limit` accepts values from 1 to 100 and `offset` must be non-negative. With
 neither parameter, all matches are returned; with only `offset`, the default
 page size is 20.
@@ -85,7 +94,10 @@ npm run dev
 Open the local URL printed by Vite (usually http://localhost:5173).
 The development server proxies `/devices` to http://127.0.0.1:8000 without
 rewriting the API path. The dashboard fetches devices on page load and calculates
-the summary cards from the returned list; it does not store or seed device data.
+the summary cards from the returned list. Use **Add Device** to register a device;
+the dashboard refreshes the inventory and summary after a successful registration.
+Search and status/type filters request matching inventory from the API; summary
+cards continue to represent all devices. **Clear Filters** restores the full list.
 Production hosting must also forward `/devices` to FastAPI; the Vite development
 proxy is not included in the static build.
 

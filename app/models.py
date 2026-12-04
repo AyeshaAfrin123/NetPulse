@@ -4,7 +4,7 @@ from datetime import datetime
 from ipaddress import IPv4Address
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 
 class Device(BaseModel):
@@ -41,7 +41,15 @@ class DeviceCreate(_DeviceFields):
         }
     )
 
+    name: str = Field(min_length=1)
     device_id: str | None = None
+
+    @field_validator("name")
+    @classmethod
+    def validate_name(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("name must not be blank")
+        return value
 
 
 class DeviceResponse(_DeviceFields):
