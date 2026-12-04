@@ -1,48 +1,32 @@
 import { useEffect, useState } from 'react'
+import DeviceForm from './DeviceForm'
+import { listDevices } from './deviceApi'
+import type { Device, DeviceFilters } from './deviceApi'
 import './App.css'
-
-interface Device {
-  device_id: string
-  name: string
-  device_type: 'router' | 'switch' | 'server'
-  ip_address: string
-  status: 'online' | 'offline'
-}
 
 type DeviceState =
   | { status: 'loading' }
   | { status: 'error'; message: string }
   | { status: 'ready'; devices: Device[] }
 
-function isDevice(value: unknown): value is Device {
-  if (typeof value !== 'object' || value === null) return false
-  return (
-    'device_id' in value && typeof value.device_id === 'string' &&
-    'name' in value && typeof value.name === 'string' &&
-    'ip_address' in value && typeof value.ip_address === 'string' &&
-    'device_type' in value &&
-    (value.device_type === 'router' || value.device_type === 'switch' ||
-      value.device_type === 'server') &&
-    'status' in value && (value.status === 'online' || value.status === 'offline')
-  )
-}
+type FilteredResult = DeviceFilters & { refresh: number; state: DeviceState }
 
 function App() {
   const [state, setState] = useState<DeviceState>({ status: 'loading' })
+  const [filteredResult, setFilteredResult] = useState<FilteredResult | null>(null)
+  const [search, setSearch] = useState('')
+  const [status, setStatus] = useState<DeviceFilters['status']>('')
+  const [deviceType, setDeviceType] = useState<DeviceFilters['deviceType']>('')
+  const [showForm, setShowForm] = useState(false)
+  const [success, setSuccess] = useState(false)
+  const [refresh, setRefresh] = useState(0)
 
   useEffect(() => {
     const controller = new AbortController()
 
     async function loadDevices() {
       try {
-        const response = await fetch('/devices', { signal: controller.signal })
-        if (!response.ok) {
-          throw new Error(`Device request failed (HTTP ${response.status}).`)
-        }
-        const data: unknown = await response.json()
-        if (!Array.isArray(data) || !data.every(isDevice)) {
-          throw new Error('The API returned an invalid device list.')
-        }
+        const data = await listDevices(controller.signal)
         if (!controller.signal.aborted) {
           setState({ status: 'ready', devices: data })
         }
@@ -58,9 +42,51 @@ function App() {
 
     void loadDevices()
     return () => controller.abort()
-  }, [])
+  }, [refresh])
+
+  useEffect(() => {
+    if (!search && !status && !deviceType) return
+    const controller = new AbortController()
+    const filters = { search, status, deviceType }
+
+    async function loadFilteredDevices() {
+      try {
+        const devices = await listDevices(controller.signal, filters)
+        if (!controller.signal.aborted) {
+          setFilteredResult({ ...filters, refresh, state: { status: 'ready', devices } })
+        }
+      } catch (error: unknown) {
+        if (!controller.signal.aborted) {
+          setFilteredResult({
+            ...filters, refresh,
+            state: {
+              status: 'error',
+              message: error instanceof Error ? error.message : 'Unable to load devices.',
+            },
+          })
+        }
+      }
+    }
+
+    void loadFilteredDevices()
+    return () => controller.abort()
+  }, [search, status, deviceType, refresh])
+
+  function handleRegistrationSuccess() {
+    setShowForm(false)
+    setSuccess(true)
+    setState({ status: 'loading' })
+    setRefresh((current) => current + 1)
+  }
 
   const devices = state.status === 'ready' ? state.devices : null
+  const filtersActive = Boolean(search || status || deviceType)
+  const inventoryState: DeviceState = !filtersActive
+    ? state
+    : filteredResult?.search === search && filteredResult.status === status &&
+      filteredResult.deviceType === deviceType && filteredResult.refresh === refresh
+      ? filteredResult.state
+      : { status: 'loading' }
   const summaries = [
     { label: 'Total Devices', value: devices?.length, className: 'total' },
     {
@@ -89,9 +115,21 @@ function App() {
       </header>
       <main id="main">
         <div className="page-heading">
-          <h2>Network overview</h2>
-          <p>Device inventory and current network status.</p>
+          <div>
+            <h2>Network overview</h2>
+            <p>Device inventory and current network status.</p>
+          </div>
+          {!showForm && (
+            <button type="button" className="primary-button" onClick={() => {
+              setSuccess(false)
+              setShowForm(true)
+            }}>Add Device</button>
+          )}
         </div>
+        {success && <p className="success-message" role="status">Device registered successfully.</p>}
+        {showForm && (
+          <DeviceForm onCancel={() => setShowForm(false)} onSuccess={handleRegistrationSuccess} />
+        )}
         <section aria-label="Device summary" className="summary-grid">
           {summaries.map((summary) => (
             <article className={`summary-card ${summary.className}`} key={summary.label}>
@@ -100,27 +138,76 @@ function App() {
             </article>
           ))}
         </section>
-        <section className="inventory" aria-labelledby="inventory-heading" aria-busy={state.status === 'loading'}>
+        {filtersActive && state.status === 'error' && (
+          <p className="state-message error" role="alert">Unable to load the full inventory for summary cards: {state.message}</p>
+        )}
+        <section className="inventory" aria-labelledby="inventory-heading" aria-busy={inventoryState.status === 'loading'}>
           <div className="inventory-heading">
             <h2 id="inventory-heading">Device inventory</h2>
             <p>Records from your NetPulse API</p>
           </div>
-          {state.status === 'loading' && (
+          <div className="inventory-filters">
+            <label>
+              Search devices
+              <input type="search" value={search} onChange={(event) => {
+                setFilteredResult(null)
+                setSearch(event.target.value)
+              }} />
+            </label>
+            <label>
+              Status
+              <select value={status} onChange={(event) => {
+                const value = event.target.value
+                if (value === '' || value === 'online' || value === 'offline') {
+                  setFilteredResult(null)
+                  setStatus(value)
+                }
+              }}>
+                <option value="">All</option>
+                <option value="online">Online</option>
+                <option value="offline">Offline</option>
+              </select>
+            </label>
+            <label>
+              Device type
+              <select value={deviceType} onChange={(event) => {
+                const value = event.target.value
+                if (value === '' || value === 'router' || value === 'switch' || value === 'server') {
+                  setFilteredResult(null)
+                  setDeviceType(value)
+                }
+              }}>
+                <option value="">All</option>
+                <option value="router">Router</option>
+                <option value="switch">Switch</option>
+                <option value="server">Server</option>
+              </select>
+            </label>
+            <button type="button" className="secondary-button" disabled={!filtersActive} onClick={() => {
+              setFilteredResult(null)
+              setSearch('')
+              setStatus('')
+              setDeviceType('')
+            }}>Clear Filters</button>
+          </div>
+          {inventoryState.status === 'loading' && (
             <p className="state-message" role="status">Loading devices...</p>
           )}
-          {state.status === 'error' && (
+          {inventoryState.status === 'error' && (
             <div className="state-message error" role="alert">
-              <p>{state.message}</p>
+              <p>{inventoryState.message}</p>
               <p>Check that FastAPI is running at http://127.0.0.1:8000, then refresh this page.</p>
             </div>
           )}
-          {state.status === 'ready' && state.devices.length === 0 && (
-            <p className="state-message" role="status">No devices found.</p>
+          {inventoryState.status === 'ready' && inventoryState.devices.length === 0 && (
+            <p className="state-message" role="status">
+              {filtersActive ? 'No devices match the current filters.' : 'No devices found.'}
+            </p>
           )}
-          {state.status === 'ready' && state.devices.length > 0 && (
+          {inventoryState.status === 'ready' && inventoryState.devices.length > 0 && (
             <div className="table-scroll" role="region" aria-label="Device inventory table" tabIndex={0}>
               <table>
-                <caption className="sr-only">All registered network devices and their current status</caption>
+                <caption className="sr-only">Registered network devices and their current status</caption>
                 <thead>
                   <tr>
                     <th scope="col">ID</th>
@@ -131,7 +218,7 @@ function App() {
                   </tr>
                 </thead>
                 <tbody>
-                  {state.devices.map((device) => (
+                  {inventoryState.devices.map((device) => (
                     <tr key={device.device_id}>
                       <td className="device-id">{device.device_id}</td>
                       <th scope="row">{device.name}</th>

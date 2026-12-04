@@ -3,6 +3,7 @@ import logging
 import re
 from collections.abc import Iterator
 from datetime import datetime
+from uuid import UUID
 
 import pytest
 import structlog
@@ -170,6 +171,88 @@ def test_offline_transition_persists_exactly_one_alert(
         assert persisted_device.model_dump() == {**device, "status": "offline"}
         assert len(persisted_alerts) == 1
         assert persisted_alerts[0].model_dump(mode="json") == alerts.json()[0]
+
+
+def test_registration_generates_id_and_persists(
+    client: TestClient, db_session_factory: sessionmaker[Session]
+) -> None:
+    payload = {
+        "name": "new router",
+        "device_type": "router",
+        "ip_address": "192.0.2.42",
+    }
+
+    with client:
+        response = client.post("/devices", json=payload, headers={"X-Request-ID": "register-test"})
+        assert response.status_code == 201
+        assert response.headers["X-Request-ID"] == "register-test"
+        device = response.json()
+        assert str(UUID(device["device_id"])) == device["device_id"]
+        assert device == {**payload, "status": "online", "device_id": device["device_id"]}
+        assert client.get(f"/devices/{device['device_id']}").json() == device
+
+    with db_session_factory() as session:
+        stored = SQLAlchemyDeviceRepository(session).get_device(device["device_id"])
+        assert stored is not None
+        assert stored.model_dump() == device
+
+
+@pytest.mark.parametrize(
+    "field,value",
+    [("name", ""), ("name", " \t "), ("device_type", "firewall"), ("ip_address", "999.1.1.1")],
+)
+def test_registration_rejects_invalid_fields(
+    client: TestClient, field: str, value: str
+) -> None:
+    payload = {
+        "name": "new router",
+        "device_type": "router",
+        "ip_address": "192.0.2.42",
+        field: value,
+    }
+    with client:
+        response = client.post("/devices", json=payload)
+        assert response.status_code == 422
+        assert response.json()["detail"][0]["loc"] == ["body", field]
+        assert response.json()["detail"][0]["msg"]
+        assert client.get("/devices").json() == []
+
+
+def test_list_filters_existing_sqlite_devices(client: TestClient) -> None:
+    devices = [
+        {"device_id": "SW-02", "name": "Floor switch", "device_type": "switch",
+         "ip_address": "192.0.2.2", "status": "online"},
+        {"device_id": "RTR-03", "name": "Core router", "device_type": "router",
+         "ip_address": "192.0.2.3", "status": "offline"},
+        {"device_id": "RTR-01", "name": "Core router", "device_type": "router",
+         "ip_address": "192.0.2.1", "status": "online"},
+        {"device_id": "SRV-04", "name": "App server", "device_type": "server",
+         "ip_address": "192.0.2.4", "status": "online"},
+    ]
+    cases = [
+        ({"status": "online"}, ["RTR-01", "SRV-04", "SW-02"]),
+        ({"status": "offline"}, ["RTR-03"]),
+        ({"device_type": "router"}, ["RTR-01", "RTR-03"]),
+        ({"device_type": "switch"}, ["SW-02"]),
+        ({"device_type": "server"}, ["SRV-04"]),
+        ({"search": "  cOrE  "}, ["RTR-01", "RTR-03"]),
+        ({"search": "sw-02"}, ["SW-02"]),
+        ({"search": "192.0.2.4"}, ["SRV-04"]),
+        ({"search": "switch"}, ["SW-02"]),
+        ({"search": "offline"}, ["RTR-03"]),
+        ({"status": "online", "device_type": "router", "search": "core"}, ["RTR-01"]),
+        ({"device_type": "router", "limit": 1, "offset": 1}, ["RTR-03"]),
+        ({"search": "no-such-device"}, []),
+    ]
+
+    with client:
+        for device in devices:
+            assert client.post("/devices", json=device).status_code == 201
+        for params, expected_ids in cases:
+            response = client.get("/devices", params=params, headers={"X-Request-ID": "filter-test"})
+            assert response.status_code == 200
+            assert response.headers["X-Request-ID"] == "filter-test"
+            assert [device["device_id"] for device in response.json()] == expected_ids
 
 
 def test_client_rolls_back_status_change_on_alert_failure(
