@@ -7,7 +7,10 @@ from structlog.typing import EventDict, Processor, WrappedLogger
 
 
 _HANDLER_MARKER = "_netpulse_structlog_handler"
-_SENSITIVE_FIELDS = frozenset({"password", "token", "api_key", "authorization", "secret"})
+_SENSITIVE_FIELDS = frozenset({
+    "password", "hashed_password", "token", "access_token",
+    "api_key", "authorization", "secret",
+})
 
 
 def redact_sensitive_fields(
@@ -55,6 +58,7 @@ def configure_logging() -> None:
     structlog.configure(
         processors=[
             *_shared_processors(),
+            redact_sensitive_fields,
             structlog.stdlib.ProcessorFormatter.wrap_for_formatter,
         ],
         logger_factory=structlog.stdlib.LoggerFactory(),

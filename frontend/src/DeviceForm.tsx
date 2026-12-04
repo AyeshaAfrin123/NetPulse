@@ -1,9 +1,11 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
+import type { ApiClient } from './api'
 import { registerDevice } from './deviceApi'
 import type { DeviceCreate } from './deviceApi'
 
 interface DeviceFormProps {
+  api: ApiClient
   onCancel: () => void
   onSuccess: () => void
 }
@@ -15,9 +17,12 @@ function validIPv4(value: string): boolean {
   )
 }
 
-function DeviceForm({ onCancel, onSuccess }: DeviceFormProps) {
+function DeviceForm({ api, onCancel, onSuccess }: DeviceFormProps) {
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState('')
+  const request = useRef<AbortController | null>(null)
+
+  useEffect(() => () => request.current?.abort(), [])
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
@@ -51,12 +56,16 @@ function DeviceForm({ onCancel, onSuccess }: DeviceFormProps) {
     }
     setError('')
     setSubmitting(true)
+    const controller = new AbortController()
+    request.current = controller
     try {
-      await registerDevice(device)
-      onSuccess()
+      await registerDevice(api, device, controller.signal)
+      if (!controller.signal.aborted) onSuccess()
     } catch (reason: unknown) {
-      setError(reason instanceof Error ? reason.message : 'Unable to register the device.')
-      setSubmitting(false)
+      if (!controller.signal.aborted) {
+        setError(reason instanceof Error ? reason.message : 'Unable to register the device.')
+        setSubmitting(false)
+      }
     }
   }
 

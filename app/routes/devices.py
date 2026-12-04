@@ -1,13 +1,16 @@
 from typing import Literal
 
 import structlog
-from fastapi import APIRouter, Query
+from fastapi import APIRouter, Depends, Query
 
+from app.auth import get_current_user, require_admin
 from app.container import DeviceServiceDependency
 from app.models import DeviceCreate, DeviceResponse, DeviceSummary, StatusUpdate
 from app.services.probe import simulate_device_probe
 
-router = APIRouter(prefix="/devices", tags=["devices"])
+router = APIRouter(
+    prefix="/devices", tags=["devices"], dependencies=[Depends(get_current_user)]
+)
 DEFAULT_PAGE_SIZE = 20
 logger = structlog.get_logger(__name__)
 
@@ -38,6 +41,7 @@ def list_devices(
     response_model=DeviceResponse,
     status_code=201,
     responses={409: {"description": "Device ID already exists"}},
+    dependencies=[Depends(require_admin)],
 )
 def create_device(
     payload: DeviceCreate, device_service: DeviceServiceDependency
@@ -75,6 +79,7 @@ async def probe_device(
     "/{device_id}/status",
     response_model=DeviceResponse,
     responses={404: {"description": "Device not found"}},
+    dependencies=[Depends(require_admin)],
 )
 def update_device_status(
     device_id: str, payload: StatusUpdate, device_service: DeviceServiceDependency

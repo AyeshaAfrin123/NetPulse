@@ -1,5 +1,6 @@
 import asyncio
 from contextlib import contextmanager
+from datetime import datetime
 from pathlib import Path
 from unittest.mock import Mock
 
@@ -68,11 +69,44 @@ def test_startup_creates_tables(
 
     async def start_application() -> None:
         async with main.app.router.lifespan_context(main.app):
-            assert set(inspect(engine).get_table_names()) == {"devices", "alerts"}
+            assert set(inspect(engine).get_table_names()) == {"devices", "alerts", "users"}
 
     try:
         assert inspect(engine).get_table_names() == []
         asyncio.run(start_application())
+    finally:
+        engine.dispose()
+
+
+def test_startup_adds_users_without_changing_existing_data(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    engine = create_engine(f"sqlite:///{tmp_path / 'existing.db'}")
+    monkeypatch.setattr(main, "engine", engine)
+    database.Base.metadata.create_all(bind=engine, tables=[DeviceRow.__table__, AlertRow.__table__])
+    with Session(engine) as session:
+        session.add(DeviceRow(
+            device_id="existing", name="existing device",
+            device_type="router", ip_address="192.0.2.1", status="online",
+        ))
+        session.add(AlertRow(
+            id="existing-alert", device_id="existing", message="original",
+            severity="warning", timestamp=datetime(2026, 1, 1),
+        ))
+        session.commit()
+
+    async def start_application() -> None:
+        async with main.app.router.lifespan_context(main.app):
+            pass
+
+    try:
+        asyncio.run(start_application())
+        asyncio.run(start_application())
+        assert set(inspect(engine).get_table_names()) == {"devices", "alerts", "users"}
+        with Session(engine) as session:
+            assert session.get(DeviceRow, "existing").name == "existing device"
+            assert session.get(AlertRow, "existing-alert").message == "original"
+            assert session.execute(select(database.Base.metadata.tables["users"])).all() == []
     finally:
         engine.dispose()
 
