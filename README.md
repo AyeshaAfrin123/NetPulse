@@ -19,6 +19,13 @@ when read from SQLite; naive timestamps are interpreted as UTC. Legacy `Device`
 records store NULL for type, IP address, and status; complete records require all
 three fields. Both forms round-trip without changing the Pydantic schemas.
 
+## Logging
+
+At startup, NetPulse configures standard Python logging with INFO as the default
+level without replacing existing Uvicorn handlers. It records `device.registered`
+at INFO and `device.not_found` at WARNING, including only a safely quoted device
+ID alongside each event name.
+
 `GET /devices/summary` returns device totals, online and offline counts, and
 sorted unique device types. The `summary` path is reserved for this endpoint.
 

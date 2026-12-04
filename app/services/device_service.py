@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import logging
 from typing import Literal
 from uuid import uuid4
 
 from app.events import EventBus, create_offline_alert
 from app.models import AlertResponse, DeviceCreate, DeviceResponse, DeviceSummary
 from app.repositories.contracts import DeviceRepository
+
+logger = logging.getLogger(__name__)
 
 
 class DeviceAlreadyExistsError(Exception):
@@ -41,6 +44,7 @@ class DeviceService:
         if not isinstance(saved, DeviceResponse):
             raise TypeError("Repository returned an invalid device record")
         self.event_bus.publish("device.created", saved.model_dump())
+        logger.info("device.registered device_id=%r", saved.device_id)
         return saved
 
     def list(self) -> list[DeviceResponse]:
@@ -66,6 +70,7 @@ class DeviceService:
     def get(self, device_id: str) -> DeviceResponse:
         device = self.repository.get_device(device_id)
         if device is None:
+            logger.warning("device.not_found device_id=%r", device_id)
             raise DeviceNotFoundError(f"Device {device_id} was not found")
         if not isinstance(device, DeviceResponse):
             raise TypeError("Repository returned an invalid device record")
@@ -78,6 +83,7 @@ class DeviceService:
     ) -> DeviceResponse:
         current_device = self.repository.get_device(device_id)
         if current_device is None:
+            logger.warning("device.not_found device_id=%r", device_id)
             raise DeviceNotFoundError(f"Device {device_id} was not found")
         if not isinstance(current_device, DeviceResponse):
             raise TypeError("Repository returned an invalid device record")

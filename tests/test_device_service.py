@@ -1,5 +1,6 @@
 import asyncio
 import json
+import logging
 from collections.abc import Iterator
 from datetime import timedelta
 from typing import Any, Literal
@@ -11,6 +12,7 @@ from starlette.types import Message
 
 from app.container import get_device_service
 from app.db import database
+from app.logging_config import configure_logging
 from app.main import app
 from app.models import AlertResponse, DeviceCreate
 from app.repositories.device_repository import InMemoryDeviceRepository
@@ -97,6 +99,45 @@ def test_register_list_and_get_device(device_service: DeviceService) -> None:
     assert created.status == "online"
     assert device_service.list() == [created]
     assert device_service.get("RTR-101") == created
+
+
+def test_registration_and_unknown_device_events_are_logged(
+    device_service: DeviceService, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.INFO, logger="app.services.device_service")
+
+    device_service.register(make_device("RTR-LOG-101"))
+    with pytest.raises(DeviceNotFoundError):
+        device_service.get("unknown\nforged-log-line")
+    with pytest.raises(DeviceNotFoundError):
+        device_service.update_status("unknown-update", "offline")
+
+    assert [
+        (record.levelno, record.getMessage()) for record in caplog.records
+    ] == [
+        (logging.INFO, "device.registered device_id='RTR-LOG-101'"),
+        (logging.WARNING, "device.not_found device_id='unknown\\nforged-log-line'"),
+        (logging.WARNING, "device.not_found device_id='unknown-update'"),
+    ]
+
+
+def test_configure_logging_is_idempotent_and_preserves_existing_handlers(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    root_logger = logging.getLogger()
+    existing_handler = logging.StreamHandler()
+    monkeypatch.setattr(root_logger, "handlers", [existing_handler])
+    monkeypatch.setattr(root_logger, "level", logging.WARNING)
+
+    configure_logging()
+    configured_handlers = tuple(root_logger.handlers)
+
+    assert root_logger.level == logging.INFO
+    assert existing_handler in root_logger.handlers
+    assert len(root_logger.handlers) == 2
+
+    configure_logging()
+    assert tuple(root_logger.handlers) == configured_handlers
 
 
 def test_register_duplicate_device_id_raises(
