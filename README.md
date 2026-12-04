@@ -51,6 +51,23 @@ Application request logs omit query strings and bodies.
 `GET /devices/summary` returns device totals, online and offline counts, and
 sorted unique device types. The `summary` path is reserved for this endpoint.
 
+`GET /analytics/devices` returns read-only device and alert analytics:
+`total_devices`, `online_count`, `offline_count`, `counts_by_device_type`,
+`counts_by_status`, `counts_by_type_and_status` (online and offline counts per
+type), `total_alerts`, `alerts_per_device`,
+`repeated_alert_devices`, and `latest_alerts`. Grouped counts include a null
+group for legacy devices without a type or status. Alert counts include devices
+with zero alerts; repeated devices have at least two alerts and are sorted by
+count descending, then device ID. `latest_alerts` contains the latest alert per
+existing device, ordered by timestamp descending and then alert ID descending;
+ties for a device use the greatest alert ID. Alert timestamps are UTC.
+
+The existing schema does not declare a foreign key from alerts to devices:
+`total_alerts` counts all alert rows, including any orphaned alerts, while the
+per-device and latest lists include only alerts associated with existing devices.
+Empty databases return zero totals and empty lists. Device and alert rows are
+not changed by this endpoint.
+
 `POST /devices` requires a nonblank `name`, `device_type` (`router`, `switch`,
 or `server`), and valid IPv4 `ip_address`. `status` defaults to `online` and
 may be `online` or `offline`. `device_id` is optional; when omitted or empty,
@@ -92,14 +109,15 @@ npm run dev
 ```
 
 Open the local URL printed by Vite (usually http://localhost:5173).
-The development server proxies `/devices` to http://127.0.0.1:8000 without
-rewriting the API path. The dashboard fetches devices on page load and calculates
-the summary cards from the returned list. Use **Add Device** to register a device;
-the dashboard refreshes the inventory and summary after a successful registration.
+The development server proxies `/devices` and `/analytics` to
+http://127.0.0.1:8000 without rewriting the API paths. The dashboard fetches
+device inventory and analytics on page load; summary cards and analytics use
+the API's full-inventory counts. Use **Add Device** to register a device;
+the dashboard refreshes the inventory and analytics after a successful registration.
 Search and status/type filters request matching inventory from the API; summary
 cards continue to represent all devices. **Clear Filters** restores the full list.
-Production hosting must also forward `/devices` to FastAPI; the Vite development
-proxy is not included in the static build.
+Production hosting must also forward `/devices` and `/analytics` to FastAPI;
+the Vite development proxy is not included in the static build.
 
 Uvicorn is the ASGI server; FastAPI is the ASGI application. ASGI supports async
 endpoints such as the simulated probe, while the older synchronous WSGI interface
@@ -134,6 +152,20 @@ python -m scripts.seed_devices
 
 The command skips records matching a demo device's name or IP address and prints
 inserted and skipped counts. It leaves existing records unchanged.
+
+For the Hands-on 7 alert analytics demonstration, back up `netpulse.db` first
+using SQLite's backup API, then run from the project root:
+
+```bash
+python -m scripts.seed_demo_alerts
+python -m scripts.seed_demo_alerts  # safe to repeat
+python -m scripts.seed_demo_alerts --cleanup
+```
+
+The seed adds two clearly marked alerts for an existing device, preferring one
+without alerts. It leaves devices and existing alerts unchanged and refuses
+conflicting alert IDs. Cleanup removes only the two exact demo ID/message pairs;
+it does not restore the entire backup or remove other alerts.
 
 ## Tests
 
