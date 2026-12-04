@@ -1,15 +1,34 @@
-from fastapi import APIRouter
+from typing import Literal
+
+from fastapi import APIRouter, Query
 
 from app.container import DeviceServiceDependency
 from app.models import DeviceCreate, DeviceResponse, DeviceSummary, StatusUpdate
 from app.services.probe import simulate_device_probe
 
 router = APIRouter(prefix="/devices", tags=["devices"])
+DEFAULT_PAGE_SIZE = 20
 
 
 @router.get("", response_model=list[DeviceResponse])
-def list_devices(device_service: DeviceServiceDependency) -> list[DeviceResponse]:
-    return device_service.list()
+def list_devices(
+    device_service: DeviceServiceDependency,
+    status: Literal["online", "offline"] | None = None,
+    device_type: Literal["router", "switch", "server"] | None = None,
+    search: str | None = None,
+    limit: int | None = Query(default=None, ge=1, le=100),
+    offset: int | None = Query(default=None, ge=0),
+) -> list[DeviceResponse]:
+    page_limit = limit
+    if page_limit is None and offset is not None:
+        page_limit = DEFAULT_PAGE_SIZE
+    return device_service.list(
+        status=status,
+        device_type=device_type,
+        search=search,
+        limit=page_limit,
+        offset=offset or 0,
+    )
 
 
 @router.post(
