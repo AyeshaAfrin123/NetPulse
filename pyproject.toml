@@ -8,9 +8,11 @@ dependencies = [
     "uvicorn",
     "pydantic",
     "SQLAlchemy>=2,<3",
+    "structlog",
 ]
 
 [dependency-groups]
 dev = [
     "pytest",
+    "httpx",
 ]

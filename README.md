@@ -21,10 +21,32 @@ three fields. Both forms round-trip without changing the Pydantic schemas.
 
 ## Logging
 
-At startup, NetPulse configures standard Python logging with INFO as the default
-level without replacing existing Uvicorn handlers. It records `device.registered`
-at INFO and `device.not_found` at WARNING, including only a safely quoted device
-ID alongside each event name.
+At startup, NetPulse integrates structlog with standard Python logging and emits
+application events as JSON. It records `device_registration_requested`,
+`device_registered`, `device_status_changed`, and `offline_alert_created` at
+INFO, handled device errors at WARNING, and unexpected request failures at ERROR.
+Each request has a `request_completed` event with its method, route path,
+status code, and elapsed time. HTTP events also carry the request-scoped request
+ID. Error stack traces omit exception messages and source lines.
+
+For example, a status change and its request completion can share a request ID:
+
+```json
+{"event":"device_status_changed","level":"info","timestamp":"2026-01-01T12:00:00Z","request_id":"lab-trace-401","device_id":"RTR-401","status":"offline"}
+{"event":"request_completed","level":"info","timestamp":"2026-01-01T12:00:00Z","request_id":"lab-trace-401","method":"PATCH","path":"/devices/{device_id}/status","status_code":200,"duration_ms":12.5}
+```
+
+`request_id` correlates events for an HTTP request; `device_id` identifies a
+device across requests. Clients can supply `X-Request-ID` using 1-64 ASCII
+letters, digits, underscores, or hyphens; otherwise NetPulse generates an ID.
+The response returns the chosen ID in the same header. Use a fresh request ID
+per request when possible. Uvicorn startup and access logs remain plain text.
+
+Redaction masks top-level fields named `password`, `token`, `api_key`,
+`authorization`, or `secret`, regardless of case. This is a last-resort safety
+net: never log whole request bodies, credentials, personal data, connection URLs,
+or nested sensitive structures. Do not put secrets in paths or query strings.
+Application request logs omit query strings and bodies.
 
 `GET /devices/summary` returns device totals, online and offline counts, and
 sorted unique device types. The `summary` path is reserved for this endpoint.
@@ -75,6 +97,8 @@ python -m pytest -q
 
 Each test receives a fresh temporary SQLite file with its own schema. Fixtures
 redirect database sessions and application startup to test databases and dispose
-the engines afterward; tests never use the normal `netpulse.db`. The original
+the engines afterward; TestClient tests override `get_session` with a temporary
+session using the same commit/rollback boundary and clear the override on teardown.
+Tests never use the normal `netpulse.db`. The original
 in-memory service cases and `asyncio.run` probe checks remain covered alongside
 SQLite persistence, HTTP errors, alerts, and transaction rollback.

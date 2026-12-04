@@ -1,0 +1,172 @@
+import json
+import logging
+import re
+from collections.abc import Iterator
+from datetime import datetime
+
+import pytest
+import structlog
+from fastapi.testclient import TestClient
+from sqlalchemy.orm import Session, sessionmaker
+
+from app.db.database import get_session
+from app.main import app
+from app.models import AlertResponse
+from app.repositories.sqlalchemy_device_repository import SQLAlchemyDeviceRepository
+
+
+@pytest.fixture
+def client(
+    db_session_factory: sessionmaker[Session],
+    monkeypatch: pytest.MonkeyPatch,
+    capfd: pytest.CaptureFixture[str],
+) -> Iterator[TestClient]:
+    def override_get_session() -> Iterator[Session]:
+        session = db_session_factory()
+        try:
+            yield session
+            session.commit()
+        except BaseException:
+            session.rollback()
+            raise
+        finally:
+            session.close()
+
+    monkeypatch.setattr(logging.getLogger("app"), "handlers", [])
+    app.dependency_overrides[get_session] = override_get_session
+    try:
+        yield TestClient(app)
+    finally:
+        app.dependency_overrides.clear()
+
+
+@pytest.mark.parametrize(
+    "supplied_id,expected_id",
+    [(None, None), ("lab-trace-101", "lab-trace-101"), ("invalid id", None)],
+)
+def test_request_ids_and_rendered_logs(
+    client: TestClient,
+    capfd: pytest.CaptureFixture[str],
+    supplied_id: str | None,
+    expected_id: str | None,
+) -> None:
+    headers = {"X-Request-ID": supplied_id} if supplied_id is not None else {}
+    with client:
+        response = client.get("/devices/unknown-404", headers=headers)
+
+    assert response.status_code == 404
+    assert response.json() == {"detail": "Device unknown-404 was not found"}
+    request_id = response.headers["X-Request-ID"]
+    if expected_id is None:
+        assert re.fullmatch(r"[0-9a-f]{32}", request_id)
+    else:
+        assert request_id == expected_id
+
+    output = capfd.readouterr().err
+    assert "--- Logging error ---" not in output, output
+    events = [json.loads(line) for line in output.splitlines() if line]
+    assert [(event["event"], event["level"]) for event in events] == [
+        ("device_request_error", "warning"),
+        ("request_completed", "info"),
+    ]
+    assert all(event["request_id"] == request_id for event in events)
+    assert all(datetime.fromisoformat(event["timestamp"]) for event in events)
+    if supplied_id and expected_id is None:
+        assert supplied_id not in output
+
+
+def test_client_logs_redact_fake_token(
+    client: TestClient, capfd: pytest.CaptureFixture[str]
+) -> None:
+    with client:
+        structlog.get_logger("app.redaction_test").info(
+            "redaction_demo", token="DEMO-DO-NOT-USE", device_id="RTR-TEST"
+        )
+
+    output = capfd.readouterr().err
+    event = json.loads(output)
+    assert event["token"] == "***"
+    assert event["device_id"] == "RTR-TEST"
+    assert "DEMO-DO-NOT-USE" not in output
+
+
+def test_offline_transition_persists_exactly_one_alert(
+    client: TestClient, db_session_factory: sessionmaker[Session]
+) -> None:
+    device = {
+        "device_id": "RTR-TEST-201",
+        "name": "test router",
+        "device_type": "router",
+        "ip_address": "192.0.2.10",
+        "status": "online",
+    }
+
+    with client:
+        response = client.post("/devices", json=device)
+        assert response.status_code == 201
+        assert response.json() == device
+
+        duplicate = client.post("/devices", json=device)
+        assert duplicate.status_code == 409
+        assert duplicate.json() == {"detail": "Device RTR-TEST-201 already exists"}
+        missing = client.get("/devices/unknown-404")
+        assert missing.status_code == 404
+        assert missing.json() == {"detail": "Device unknown-404 was not found"}
+
+        for _ in range(2):
+            response = client.patch(
+                "/devices/RTR-TEST-201/status", json={"status": "offline"}
+            )
+            assert response.status_code == 200
+            assert response.json() == {**device, "status": "offline"}
+
+        alerts = client.get("/alerts")
+        assert alerts.status_code == 200
+        assert len(alerts.json()) == 1
+        assert alerts.json()[0]["device_id"] == device["device_id"]
+
+    with db_session_factory() as session:
+        repository = SQLAlchemyDeviceRepository(session)
+        persisted_device = repository.get_device(device["device_id"])
+        persisted_alerts = repository.list_alerts()
+        assert persisted_device is not None
+        assert persisted_device.model_dump() == {**device, "status": "offline"}
+        assert len(persisted_alerts) == 1
+        assert persisted_alerts[0].model_dump(mode="json") == alerts.json()[0]
+
+
+def test_client_rolls_back_status_change_on_alert_failure(
+    client: TestClient,
+    db_session_factory: sessionmaker[Session],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    device = {
+        "device_id": "RTR-ROLLBACK-201",
+        "name": "test router",
+        "device_type": "router",
+        "ip_address": "192.0.2.11",
+        "status": "online",
+    }
+    save_alert = SQLAlchemyDeviceRepository.save_alert
+
+    def fail_after_saving(
+        repository: SQLAlchemyDeviceRepository, alert: AlertResponse
+    ) -> AlertResponse:
+        save_alert(repository, alert)
+        repository.session.flush()
+        raise RuntimeError("simulated alert failure")
+
+    with client:
+        assert client.post("/devices", json=device).status_code == 201
+        monkeypatch.setattr(SQLAlchemyDeviceRepository, "save_alert", fail_after_saving)
+        with pytest.raises(RuntimeError, match="simulated alert failure"):
+            client.patch("/devices/RTR-ROLLBACK-201/status", json={"status": "offline"})
+        assert client.get("/devices/RTR-ROLLBACK-201").json() == device
+        assert client.get("/alerts").json() == []
+
+    with db_session_factory() as session:
+        repository = SQLAlchemyDeviceRepository(session)
+        persisted = repository.get_device(device["device_id"])
+        assert persisted is not None
+        assert persisted.model_dump() == device
+        assert repository.list_alerts() == []

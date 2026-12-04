@@ -1,3 +1,5 @@
+import structlog
+
 from fastapi import APIRouter
 
 from app.container import DeviceServiceDependency
@@ -5,6 +7,7 @@ from app.models import DeviceCreate, DeviceResponse, DeviceSummary, StatusUpdate
 from app.services.probe import simulate_device_probe
 
 router = APIRouter(prefix="/devices", tags=["devices"])
+logger = structlog.get_logger(__name__)
 
 
 @router.get("", response_model=list[DeviceResponse])
@@ -21,6 +24,7 @@ def list_devices(device_service: DeviceServiceDependency) -> list[DeviceResponse
 def create_device(
     payload: DeviceCreate, device_service: DeviceServiceDependency
 ) -> DeviceResponse:
+    logger.info("device_registration_requested", device_id=payload.device_id)
     return device_service.register(payload)
 
 
