@@ -4,12 +4,15 @@ version = "0.1.0"
 description = "NetPulse FastAPI application"
 requires-python = ">=3.12"
 dependencies = [
-    "fastapi",
+    "fastapi>=0.121",
     "uvicorn",
     "pydantic",
+    "SQLAlchemy>=2,<3",
+    "structlog",
 ]
 
 [dependency-groups]
 dev = [
     "pytest",
+    "httpx",
 ]
