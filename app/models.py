@@ -77,3 +77,38 @@ class AlertResponse(BaseModel):
     message: str
     severity: str
     timestamp: datetime
+
+
+class DeviceTypeCount(BaseModel):
+    device_type: str | None
+    count: int
+
+
+class DeviceStatusCount(BaseModel):
+    status: str | None
+    count: int
+
+
+class DeviceTypeStatusCount(BaseModel):
+    device_type: str | None
+    online_count: int
+    offline_count: int
+
+
+class DeviceAlertCount(BaseModel):
+    device_id: str
+    name: str
+    alert_count: int
+
+
+class DeviceAnalytics(BaseModel):
+    total_devices: int
+    online_count: int
+    offline_count: int
+    counts_by_device_type: list[DeviceTypeCount]
+    counts_by_status: list[DeviceStatusCount]
+    counts_by_type_and_status: list[DeviceTypeStatusCount]
+    total_alerts: int
+    alerts_per_device: list[DeviceAlertCount]
+    repeated_alert_devices: list[DeviceAlertCount]
+    latest_alerts: list[AlertResponse]

@@ -11,6 +11,18 @@ from app.models import AlertResponse, Device, DeviceResponse, StatusUpdate
 from app.repositories.contracts import DeviceRecord
 
 
+def alert_from_row(row: AlertRow) -> AlertResponse:
+    # SQLite stores timestamps without timezone metadata; they represent UTC.
+    timestamp = row.timestamp.replace(tzinfo=timezone.utc)
+    return AlertResponse(
+        id=row.id,
+        device_id=row.device_id,
+        message=row.message,
+        severity=row.severity,
+        timestamp=timestamp,
+    )
+
+
 class SQLAlchemyDeviceRepository:
     def __init__(self, session: Session) -> None:
         self.session = session
@@ -67,15 +79,4 @@ class SQLAlchemyDeviceRepository:
         return alert.model_copy(deep=True)
 
     def list_alerts(self) -> list[AlertResponse]:
-        alerts = []
-        for row in self.session.scalars(select(AlertRow)):
-            # SQLite drops timezone metadata; stored timestamps represent UTC.
-            timestamp = row.timestamp.replace(tzinfo=timezone.utc)
-            alerts.append(AlertResponse(
-                id=row.id,
-                device_id=row.device_id,
-                message=row.message,
-                severity=row.severity,
-                timestamp=timestamp,
-            ))
-        return alerts
+        return [alert_from_row(row) for row in self.session.scalars(select(AlertRow))]

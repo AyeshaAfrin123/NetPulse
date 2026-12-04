@@ -1,6 +1,8 @@
 import { useEffect, useState } from 'react'
+import AnalyticsPanel from './AnalyticsPanel'
+import type { AnalyticsState } from './AnalyticsPanel'
 import DeviceForm from './DeviceForm'
-import { listDevices } from './deviceApi'
+import { getDeviceAnalytics, listDevices } from './deviceApi'
 import type { Device, DeviceFilters } from './deviceApi'
 import './App.css'
 
@@ -13,6 +15,7 @@ type FilteredResult = DeviceFilters & { refresh: number; state: DeviceState }
 
 function App() {
   const [state, setState] = useState<DeviceState>({ status: 'loading' })
+  const [analyticsState, setAnalyticsState] = useState<AnalyticsState>({ status: 'loading' })
   const [filteredResult, setFilteredResult] = useState<FilteredResult | null>(null)
   const [search, setSearch] = useState('')
   const [status, setStatus] = useState<DeviceFilters['status']>('')
@@ -41,6 +44,27 @@ function App() {
     }
 
     void loadDevices()
+    return () => controller.abort()
+  }, [refresh])
+
+  useEffect(() => {
+    const controller = new AbortController()
+
+    async function loadAnalytics() {
+      try {
+        const data = await getDeviceAnalytics(controller.signal)
+        if (!controller.signal.aborted) setAnalyticsState({ status: 'ready', data })
+      } catch (error: unknown) {
+        if (!controller.signal.aborted) {
+          setAnalyticsState({
+            status: 'error',
+            message: error instanceof Error ? error.message : 'Unable to load analytics.',
+          })
+        }
+      }
+    }
+
+    void loadAnalytics()
     return () => controller.abort()
   }, [refresh])
 
@@ -76,10 +100,11 @@ function App() {
     setShowForm(false)
     setSuccess(true)
     setState({ status: 'loading' })
+    setAnalyticsState({ status: 'loading' })
     setRefresh((current) => current + 1)
   }
 
-  const devices = state.status === 'ready' ? state.devices : null
+  const analytics = analyticsState.status === 'ready' ? analyticsState.data : null
   const filtersActive = Boolean(search || status || deviceType)
   const inventoryState: DeviceState = !filtersActive
     ? state
@@ -88,15 +113,15 @@ function App() {
       ? filteredResult.state
       : { status: 'loading' }
   const summaries = [
-    { label: 'Total Devices', value: devices?.length, className: 'total' },
+    { label: 'Total Devices', value: analytics?.total_devices, className: 'total' },
     {
       label: 'Online Devices',
-      value: devices?.filter((device) => device.status === 'online').length,
+      value: analytics?.online_count,
       className: 'online',
     },
     {
       label: 'Offline Devices',
-      value: devices?.filter((device) => device.status === 'offline').length,
+      value: analytics?.offline_count,
       className: 'offline',
     },
   ]
@@ -134,13 +159,10 @@ function App() {
           {summaries.map((summary) => (
             <article className={`summary-card ${summary.className}`} key={summary.label}>
               <h3>{summary.label}</h3>
-              <p>{summary.value ?? (state.status === 'loading' ? 'Loading...' : 'Unavailable')}</p>
+              <p>{summary.value ?? (analyticsState.status === 'loading' ? 'Loading...' : 'Unavailable')}</p>
             </article>
           ))}
         </section>
-        {filtersActive && state.status === 'error' && (
-          <p className="state-message error" role="alert">Unable to load the full inventory for summary cards: {state.message}</p>
-        )}
         <section className="inventory" aria-labelledby="inventory-heading" aria-busy={inventoryState.status === 'loading'}>
           <div className="inventory-heading">
             <h2 id="inventory-heading">Device inventory</h2>
@@ -232,6 +254,7 @@ function App() {
             </div>
           )}
         </section>
+        <AnalyticsPanel state={analyticsState} />
       </main>
     </>
   )

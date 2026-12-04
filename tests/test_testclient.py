@@ -8,9 +8,11 @@ from uuid import UUID
 import pytest
 import structlog
 from fastapi.testclient import TestClient
+from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.db.database import get_session
+from app.db.models import AlertRow, DeviceRow
 from app.main import app
 from app.models import AlertResponse
 from app.repositories.contracts import DeviceRecord
@@ -253,6 +255,115 @@ def test_list_filters_existing_sqlite_devices(client: TestClient) -> None:
             assert response.status_code == 200
             assert response.headers["X-Request-ID"] == "filter-test"
             assert [device["device_id"] for device in response.json()] == expected_ids
+
+
+def test_analytics_empty_database(client: TestClient) -> None:
+    with client:
+        response = client.get("/analytics/devices")
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "total_devices": 0,
+        "online_count": 0,
+        "offline_count": 0,
+        "counts_by_device_type": [],
+        "counts_by_status": [],
+        "counts_by_type_and_status": [],
+        "total_alerts": 0,
+        "alerts_per_device": [],
+        "repeated_alert_devices": [],
+        "latest_alerts": [],
+    }
+
+
+def test_analytics_grouping_joins_and_latest(
+    client: TestClient, db_session_factory: sessionmaker[Session],
+    capfd: pytest.CaptureFixture[str],
+) -> None:
+    devices = [
+        DeviceRow(device_id="R1", name="Core", device_type="router",
+                  ip_address="192.0.2.1", status="online"),
+        DeviceRow(device_id="R2", name="Branch", device_type="router",
+                  ip_address="192.0.2.2", status="offline"),
+        DeviceRow(device_id="S1", name="Switch", device_type="switch",
+                  ip_address="192.0.2.3", status="online"),
+        DeviceRow(device_id="L1", name="Legacy"),
+    ]
+    alerts = [
+        AlertRow(id="a1", device_id="R1", message="old", severity="warning",
+                 timestamp=datetime(2026, 1, 1)),
+        AlertRow(id="a2", device_id="R1", message="tie lower", severity="warning",
+                 timestamp=datetime(2026, 1, 2)),
+        AlertRow(id="a3", device_id="R1", message="tie higher", severity="warning",
+                 timestamp=datetime(2026, 1, 2)),
+        AlertRow(id="a4", device_id="R2", message="latest", severity="warning",
+                 timestamp=datetime(2026, 1, 3)),
+        AlertRow(id="a5", device_id="missing", message="orphan", severity="warning",
+                 timestamp=datetime(2026, 1, 4)),
+    ]
+    with db_session_factory() as session:
+        session.add_all([*devices, *alerts])
+        session.commit()
+
+    def records() -> tuple[list[tuple], list[tuple]]:
+        with db_session_factory() as session:
+            device_rows = session.execute(
+                select(DeviceRow.device_id, DeviceRow.name, DeviceRow.device_type,
+                       DeviceRow.ip_address, DeviceRow.status).order_by(DeviceRow.device_id)
+            ).all()
+            alert_rows = session.execute(
+                select(AlertRow.id, AlertRow.device_id, AlertRow.message,
+                       AlertRow.severity, AlertRow.timestamp).order_by(AlertRow.id)
+            ).all()
+            return device_rows, alert_rows
+
+    before = records()
+    with client:
+        response = client.get("/analytics/devices", headers={"X-Request-ID": "analytics-test"})
+
+    assert response.status_code == 200
+    assert response.headers["X-Request-ID"] == "analytics-test"
+    assert response.json() == {
+        "total_devices": 4,
+        "online_count": 2,
+        "offline_count": 1,
+        "counts_by_device_type": [
+            {"device_type": None, "count": 1},
+            {"device_type": "router", "count": 2},
+            {"device_type": "switch", "count": 1},
+        ],
+        "counts_by_status": [
+            {"status": None, "count": 1},
+            {"status": "offline", "count": 1},
+            {"status": "online", "count": 2},
+        ],
+        "counts_by_type_and_status": [
+            {"device_type": None, "online_count": 0, "offline_count": 0},
+            {"device_type": "router", "online_count": 1, "offline_count": 1},
+            {"device_type": "switch", "online_count": 1, "offline_count": 0},
+        ],
+        "total_alerts": 5,
+        "alerts_per_device": [
+            {"device_id": "L1", "name": "Legacy", "alert_count": 0},
+            {"device_id": "R1", "name": "Core", "alert_count": 3},
+            {"device_id": "R2", "name": "Branch", "alert_count": 1},
+            {"device_id": "S1", "name": "Switch", "alert_count": 0},
+        ],
+        "repeated_alert_devices": [
+            {"device_id": "R1", "name": "Core", "alert_count": 3},
+        ],
+        "latest_alerts": [
+            {"id": "a4", "device_id": "R2", "message": "latest",
+             "severity": "warning", "timestamp": "2026-01-03T00:00:00Z"},
+            {"id": "a3", "device_id": "R1", "message": "tie higher",
+             "severity": "warning", "timestamp": "2026-01-02T00:00:00Z"},
+        ],
+    }
+    events = [json.loads(line) for line in capfd.readouterr().err.splitlines() if line]
+    assert any(event["event"] == "request_completed"
+               and event["request_id"] == "analytics-test"
+               and event["path"] == "/analytics/devices" for event in events)
+    assert records() == before
 
 
 def test_client_rolls_back_status_change_on_alert_failure(

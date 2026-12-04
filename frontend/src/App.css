@@ -54,6 +54,24 @@ tbody tr:hover { background: #f8fafc; }
 .status-badge.offline { background: #fef0f0; color: #991b1b; }
 .state-message { padding: 30px 24px; border-top: 1px solid #e6ecf3; color: #526277; }
 .state-message.error { background: #fff5f5; color: #991b1b; line-height: 1.6; }
+.analytics { display: grid; gap: 20px; margin-top: 28px; }
+.analytics-section { min-width: 0; padding: 24px; background: white; border: 1px solid #dfe6ef; border-radius: 12px; }
+.analytics-section h2 { font-size: 20px; }
+.analytics-section h3 { font-size: 16px; margin-top: 24px; }
+.analytics-description, .analytics-empty { color: #55657a; font-size: 14px; margin-top: 8px; }
+.device-bars { display: grid; gap: 18px; margin-top: 20px; }
+.device-bar-label { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 8px; font-size: 14px; }
+.device-bar-label strong { text-transform: capitalize; }
+.device-bar-label span { color: #55657a; }
+.device-bar { display: flex; overflow: hidden; height: 14px; margin-top: 8px; border-radius: 7px; background: #e6ecf3; }
+.bar-online { background: #15803d; }
+.bar-offline { background: #b91c1c; }
+.alert-totals { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 20px; }
+.alert-totals p { flex: 1 1 200px; padding: 16px; border-radius: 8px; background: #f3f6fb; color: #55657a; }
+.alert-totals strong { display: block; margin-top: 6px; color: #17283f; font-size: 24px; }
+.latest-alerts { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr)); gap: 12px; margin-top: 12px; }
+.alert-card { min-width: 0; padding: 16px; border: 1px solid #dfe6ef; border-radius: 8px; overflow-wrap: anywhere; }
+.alert-card p { margin-top: 8px; color: #55657a; font-size: 14px; line-height: 1.5; }
 .skip-link { position: absolute; top: -80px; left: 16px; padding: 12px; background: white; color: #17283f; z-index: 1; }
 .skip-link:focus { top: 12px; }
 @media (max-width: 600px) {
@@ -61,6 +79,7 @@ tbody tr:hover { background: #f8fafc; }
   .app-header { padding: 22px 16px; }
   .page-heading { align-items: flex-start; flex-direction: column; }
   .registration { padding: 18px; }
+  .analytics-section { padding: 18px; }
   .form-grid { grid-template-columns: 1fr; }
   .inventory-filters { grid-template-columns: 1fr; }
   .summary-grid { grid-template-columns: 1fr; gap: 12px; }
