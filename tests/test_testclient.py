@@ -12,6 +12,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from app.db.database import get_session
 from app.main import app
 from app.models import AlertResponse
+from app.repositories.contracts import DeviceRecord
 from app.repositories.sqlalchemy_device_repository import SQLAlchemyDeviceRepository
 
 
@@ -88,6 +89,42 @@ def test_client_logs_redact_fake_token(
     assert event["token"] == "***"
     assert event["device_id"] == "RTR-TEST"
     assert "DEMO-DO-NOT-USE" not in output
+
+
+@pytest.mark.parametrize(
+    "supplied_id,expected_id",
+    [(None, None), ("failure-trace-401", "failure-trace-401"), ("invalid id", None)],
+)
+def test_unexpected_error_response_retains_request_id(
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+    capfd: pytest.CaptureFixture[str],
+    supplied_id: str | None,
+    expected_id: str | None,
+) -> None:
+    def fail_list(_repository: SQLAlchemyDeviceRepository) -> list[DeviceRecord]:
+        raise RuntimeError("simulated failure")
+
+    monkeypatch.setattr(SQLAlchemyDeviceRepository, "list_devices", fail_list)
+    headers = {"X-Request-ID": supplied_id} if supplied_id else {}
+    with TestClient(app, raise_server_exceptions=False) as test_client:
+        response = test_client.get("/devices", headers=headers)
+
+    assert response.status_code == 500
+    assert response.text == "Internal Server Error"
+    request_id = response.headers["X-Request-ID"]
+    if expected_id:
+        assert request_id == expected_id
+    else:
+        assert re.fullmatch(r"[0-9a-f]{32}", request_id)
+    output = capfd.readouterr().err
+    events = [json.loads(line) for line in output.splitlines() if line]
+    assert [event["event"] for event in events] == [
+        "request_failed", "request_completed"
+    ]
+    assert all(event["request_id"] == request_id for event in events)
+    if supplied_id and expected_id is None:
+        assert supplied_id not in output
 
 
 def test_offline_transition_persists_exactly_one_alert(

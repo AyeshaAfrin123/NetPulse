@@ -7,7 +7,7 @@ from uuid import uuid4
 
 import structlog
 from fastapi import FastAPI, Request, Response
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, PlainTextResponse
 from starlette.middleware.base import RequestResponseEndpoint
 
 from app.db import models
@@ -45,6 +45,7 @@ async def request_id_middleware(
         and _SAFE_REQUEST_ID.fullmatch(supplied_request_id)
         else uuid4().hex
     )
+    request.state.request_id = request_id
 
     status_code = 500
     try:
@@ -79,6 +80,13 @@ async def request_id_middleware(
             )
         finally:
             structlog.contextvars.clear_contextvars()
+
+
+@app.exception_handler(Exception)
+async def unexpected_error_handler(request: Request, error: Exception) -> Response:
+    request_id = getattr(request.state, "request_id", None)
+    headers = {"X-Request-ID": request_id} if request_id else None
+    return PlainTextResponse("Internal Server Error", status_code=500, headers=headers)
 
 
 @app.exception_handler(DeviceAlreadyExistsError)
