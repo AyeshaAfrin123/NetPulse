@@ -20,6 +20,7 @@ from app.models import AlertResponse, DeviceCreate
 from app.repositories.device_repository import InMemoryDeviceRepository
 from app.repositories.sqlalchemy_device_repository import SQLAlchemyDeviceRepository
 from app.routes import devices
+from app.routes.devices import DEFAULT_PAGE_SIZE
 from app.services.device_service import (
     DeviceAlreadyExistsError,
     DeviceNotFoundError,
@@ -66,6 +67,10 @@ def request(
     async def send_request() -> tuple[int, dict[str, Any]]:
         messages: list[Message] = sent_messages if sent_messages is not None else []
         body = json.dumps(payload).encode() if payload is not None else b""
+        request_path, _, path_query = path.partition("?")
+        headers = [(b"content-type", b"application/json")]
+        if request_headers is not None:
+            headers.extend(request_headers)
 
         async def receive() -> Message:
             return {"type": "http.request", "body": body, "more_body": False}
@@ -80,14 +85,11 @@ def request(
                 "http_version": "1.1",
                 "method": method,
                 "scheme": "http",
-                "path": path,
-                "raw_path": path.encode(),
-                "query_string": query_string,
+                "path": request_path,
+                "raw_path": request_path.encode(),
+                "query_string": query_string or path_query.encode(),
                 "root_path": "",
-                "headers": [
-                    (b"content-type", b"application/json"),
-                    *(request_headers or []),
-                ],
+                "headers": headers,
                 "server": ("testserver", 80),
                 "client": ("testclient", 1234),
             },
@@ -434,6 +436,105 @@ def test_summary_route_and_device_route(
     status, device = request("GET", "/devices/RTR-101")
     assert status == 200
     assert device["device_id"] == "RTR-101"
+
+
+def test_list_devices_filters_sorts_and_paginates(
+    device_service: DeviceService, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setitem(app.dependency_overrides, get_device_service, lambda: device_service)
+    devices_to_register = [
+        ("SW-02", "Floor switch", "switch", "10.0.0.2", "online"),
+        ("RTR-03", "Core router", "router", "10.0.0.3", "offline"),
+        ("RTR-01", "Core router", "router", "10.0.0.1", "online"),
+        ("SRV-04", "App server", "server", "10.0.0.4", "online"),
+    ]
+    for device_id, name, device_type, ip_address, status in devices_to_register:
+        device_service.register(
+            DeviceCreate(
+                device_id=device_id,
+                name=name,
+                device_type=device_type,
+                ip_address=ip_address,
+                status=status,
+            )
+        )
+
+    status_code, all_devices = request("GET", "/devices")
+    assert status_code == 200
+    assert [device["device_id"] for device in all_devices] == [
+        "RTR-01", "RTR-03", "SRV-04", "SW-02"
+    ]
+
+    status_code, filtered_devices = request(
+        "GET",
+        "/devices?status=online&device_type=router&search=CORE",
+    )
+    assert status_code == 200
+    assert [device["device_id"] for device in filtered_devices] == ["RTR-01"]
+
+    status_code, page = request("GET", "/devices?offset=1&limit=2")
+    assert status_code == 200
+    assert [device["device_id"] for device in page] == ["RTR-03", "SRV-04"]
+
+    status_code, offset_page = request("GET", "/devices?offset=1")
+    assert status_code == 200
+    assert [device["device_id"] for device in offset_page] == [
+        "RTR-03", "SRV-04", "SW-02"
+    ]
+
+
+def test_offset_without_limit_uses_default_page_size(
+    device_service: DeviceService, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setitem(app.dependency_overrides, get_device_service, lambda: device_service)
+    for index in range(DEFAULT_PAGE_SIZE + 2):
+        device_service.register(make_device(f"PAGE-{index:03d}"))
+
+    status_code, page = request("GET", "/devices?offset=1")
+
+    assert status_code == 200
+    assert len(page) == DEFAULT_PAGE_SIZE
+    assert [device["device_id"] for device in page] == [
+        f"PAGE-{index:03d}" for index in range(1, DEFAULT_PAGE_SIZE + 1)
+    ]
+
+
+@pytest.mark.parametrize("query", ["limit=0", "limit=101", "offset=-1"])
+def test_list_devices_rejects_invalid_pagination(
+    query: str, device_service: DeviceService, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setitem(app.dependency_overrides, get_device_service, lambda: device_service)
+
+    status_code, response = request("GET", f"/devices?{query}")
+
+    assert status_code == 422
+    assert "detail" in response
+
+
+def test_request_id_is_returned_and_logged(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setattr(logging.getLogger("app"), "handlers", [])
+    configure_logging()
+    messages: list[Message] = []
+    status_code, _ = request(
+        "GET",
+        "/health",
+        sent_messages=messages,
+        request_headers=[(b"x-request-id", b"request-123")],
+    )
+
+    response_start = next(message for message in messages if message["type"] == "http.response.start")
+    response_headers = dict(response_start["headers"])
+    assert status_code == 200
+    assert response_headers[b"x-request-id"] == b"request-123"
+    events = [json.loads(line) for line in capsys.readouterr().err.splitlines() if line]
+    assert any(
+        event["event"] == "request_completed"
+        and event["request_id"] == "request-123"
+        for event in events
+    )
 
 
 def test_domain_errors_and_validation_responses(

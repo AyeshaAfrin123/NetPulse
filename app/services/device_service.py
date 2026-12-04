@@ -54,11 +54,44 @@ class DeviceService:
         logger.info("device_registered", device_id=saved.device_id)
         return saved
 
-    def list(self) -> list[DeviceResponse]:
+    def list(
+        self,
+        *,
+        status: Literal["online", "offline"] | None = None,
+        device_type: Literal["router", "switch", "server"] | None = None,
+        search: str | None = None,
+        limit: int | None = None,
+        offset: int = 0,
+    ) -> list[DeviceResponse]:
         devices = self.repository.list_devices()
         if any(not isinstance(device, DeviceResponse) for device in devices):
             raise TypeError("Repository contains an invalid device record")
-        return devices
+        if status is not None:
+            devices = [device for device in devices if device.status == status]
+        if device_type is not None:
+            devices = [
+                device for device in devices if device.device_type == device_type
+            ]
+        search_term = search.casefold().strip() if search is not None else ""
+        if search_term:
+            devices = [
+                device
+                for device in devices
+                if search_term
+                in " ".join(
+                    (
+                        device.device_id,
+                        device.name,
+                        device.device_type,
+                        device.ip_address,
+                        device.status,
+                    )
+                ).casefold()
+            ]
+        devices.sort(key=lambda device: device.device_id)
+        if limit is None:
+            return devices[offset:]
+        return devices[offset : offset + limit]
 
     def get_device_summary(self) -> DeviceSummary:
         devices = self.list()
