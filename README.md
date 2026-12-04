@@ -51,6 +51,12 @@ Application request logs omit query strings and bodies.
 `GET /devices/summary` returns device totals, online and offline counts, and
 sorted unique device types. The `summary` path is reserved for this endpoint.
 
+`GET /devices` returns a JSON list and accepts optional `status`, `device_type`,
+and `search` filters. Results are sorted by device ID before pagination.
+`limit` accepts values from 1 to 100 and `offset` must be non-negative. With
+neither parameter, all matches are returned; with only `offset`, the default
+page size is 20.
+
 `GET /devices/{device_id}/probe` simulates reachability without contacting the
 device or changing its status or alerts.
 
@@ -63,6 +69,25 @@ python -m uvicorn app.main:app --reload
 ```
 
 Open http://127.0.0.1:8000/docs for the Swagger walkthrough.
+
+### Frontend
+
+Keep FastAPI running in the first terminal. In a second terminal at the project
+root, run:
+
+```bash
+cd frontend
+npm install
+npm run build
+npm run dev
+```
+
+Open the local URL printed by Vite (usually http://localhost:5173).
+The development server proxies `/devices` to http://127.0.0.1:8000 without
+rewriting the API path. The dashboard fetches devices on page load and calculates
+the summary cards from the returned list; it does not store or seed device data.
+Production hosting must also forward `/devices` to FastAPI; the Vite development
+proxy is not included in the static build.
 
 Uvicorn is the ASGI server; FastAPI is the ASGI application. ASGI supports async
 endpoints such as the simulated probe, while the older synchronous WSGI interface
@@ -88,6 +113,15 @@ python -m examples.sqlite_crud_demo
 It explains Create, Read, Update, and Delete using a temporary SQLite database,
 including `session.delete()`. The temporary database is removed afterward;
 `netpulse.db` is untouched. The public API has no DELETE endpoint.
+
+Seed the 15 demo devices into the configured `netpulse.db` from the project root:
+
+```bash
+python -m scripts.seed_devices
+```
+
+The command skips records matching a demo device's name or IP address and prints
+inserted and skipped counts. It leaves existing records unchanged.
 
 ## Tests
 
