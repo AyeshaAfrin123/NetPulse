@@ -1,18 +1,20 @@
 import asyncio
 import json
 import logging
+import re
 from collections.abc import Iterator
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import Any, Literal
 from unittest.mock import AsyncMock, Mock
-from urllib.parse import urlsplit
 
 import pytest
+import structlog
 from sqlalchemy.orm import Session, sessionmaker
 from starlette.types import Message
 
 from app.container import get_device_service
 from app.db import database
+from app.logging_config import configure_logging
 from app.main import app
 from app.models import AlertResponse, DeviceCreate
 from app.repositories.device_repository import InMemoryDeviceRepository
@@ -60,11 +62,12 @@ def request(
     *,
     sent_messages: list[Message] | None = None,
     request_headers: list[tuple[bytes, bytes]] | None = None,
+    query_string: bytes = b"",
 ) -> tuple[int, dict[str, Any]]:
     async def send_request() -> tuple[int, dict[str, Any]]:
         messages: list[Message] = sent_messages if sent_messages is not None else []
         body = json.dumps(payload).encode() if payload is not None else b""
-        parsed_path = urlsplit(path)
+        request_path, _, path_query = path.partition("?")
         headers = [(b"content-type", b"application/json")]
         if request_headers is not None:
             headers.extend(request_headers)
@@ -82,9 +85,9 @@ def request(
                 "http_version": "1.1",
                 "method": method,
                 "scheme": "http",
-                "path": parsed_path.path,
-                "raw_path": parsed_path.path.encode(),
-                "query_string": parsed_path.query.encode(),
+                "path": request_path,
+                "raw_path": request_path.encode(),
+                "query_string": query_string or path_query.encode(),
                 "root_path": "",
                 "headers": headers,
                 "server": ("testserver", 80),
@@ -105,6 +108,274 @@ def test_register_list_and_get_device(device_service: DeviceService) -> None:
     assert created.status == "online"
     assert device_service.list() == [created]
     assert device_service.get("RTR-101") == created
+
+
+def test_request_id_is_validated_bound_and_returned(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    app_logger = logging.getLogger("app")
+    monkeypatch.setattr(app_logger, "handlers", [])
+    configure_logging()
+
+    requests = [
+        [(b"x-request-id", b"client_trace-17")],
+        [(b"x-request-id", b"unsafe\nrequest-id")],
+        [],
+    ]
+    response_ids = []
+    for request_headers in requests:
+        messages: list[Message] = []
+        status, body = request(
+            "GET",
+            "/devices/missing",
+            sent_messages=messages,
+            request_headers=request_headers,
+        )
+        assert status == 404
+        assert body == {"detail": "Device missing was not found"}
+        response_ids.append(dict(messages[0]["headers"])[b"x-request-id"].decode())
+
+    assert response_ids[0] == "client_trace-17"
+    assert "unsafe\nrequest-id" not in response_ids
+    assert all(
+        re.fullmatch(r"[0-9a-f]{32}", request_id)
+        for request_id in response_ids[1:]
+    )
+    assert response_ids[1] != response_ids[2]
+
+    output = capsys.readouterr().err
+    events = [json.loads(line) for line in output.splitlines() if line]
+    assert [event["request_id"] for event in events] == [
+        request_id for request_id in response_ids for _ in range(2)
+    ]
+    assert "unsafe" not in output
+
+
+def test_request_completion_and_domain_error_logs(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setattr(logging.getLogger("app"), "handlers", [])
+    configure_logging()
+
+    payload = make_device("RTR-LOG-ERROR").model_dump()
+    headers = [(b"x-request-id", b"error-trace")]
+    assert request("POST", "/devices", payload, request_headers=headers)[0] == 201
+    capsys.readouterr()
+
+    assert request("POST", "/devices", payload, request_headers=headers) == (
+        409, {"detail": "Device RTR-LOG-ERROR already exists"}
+    )
+    assert request(
+        "GET", "/devices/missing", request_headers=headers, query_string=b"token=secret"
+    ) == (404, {"detail": "Device missing was not found"})
+    assert request("GET", "/devices/unsafe\nid", request_headers=headers) == (
+        404, {"detail": "Device unsafe\nid was not found"}
+    )
+    assert request(
+        "PATCH", "/devices/missing/status", {"status": "invalid"}, request_headers=headers
+    )[0] == 422
+    assert request("GET", "/unknown", request_headers=headers)[0] == 404
+
+    output = capsys.readouterr().err
+    events = [json.loads(line) for line in output.splitlines() if line]
+    warnings = [event for event in events if event["level"] == "warning"]
+    assert [(event["error_type"], event["device_id"]) for event in warnings] == [
+        ("DeviceAlreadyExistsError", "RTR-LOG-ERROR"),
+        ("DeviceNotFoundError", "missing"),
+        ("DeviceNotFoundError", "[invalid]"),
+    ]
+    assert all(
+        set(event) == {"event", "level", "timestamp", "request_id", "error_type", "device_id"}
+        for event in warnings
+    )
+    completions = [event for event in events if event["event"] == "request_completed"]
+    assert [(event["method"], event["path"], event["status_code"]) for event in completions] == [
+        ("POST", "/devices", 409),
+        ("GET", "/devices/{device_id}", 404),
+        ("GET", "/devices/{device_id}", 404),
+        ("PATCH", "/devices/{device_id}/status", 422),
+        ("GET", "/unknown", 404),
+    ]
+    assert all(
+        event["request_id"] == "error-trace" and event["duration_ms"] >= 0
+        for event in completions
+    )
+    assert "secret" not in output
+    assert "unsafe" not in output
+
+
+def test_unexpected_error_is_logged_without_exception_message(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setattr(logging.getLogger("app"), "handlers", [])
+    configure_logging()
+    session = Mock()
+    session.scalars.return_value = []
+    session.commit.side_effect = RuntimeError("private-password-in-error")
+    monkeypatch.setattr(database, "SessionLocal", Mock(return_value=session))
+
+    with pytest.raises(RuntimeError, match="private-password-in-error"):
+        request(
+            "GET",
+            "/devices",
+            request_headers=[(b"x-request-id", b"failure-trace")],
+            query_string=b"token=private-query",
+        )
+
+    output = capsys.readouterr().err
+    events = [json.loads(line) for line in output.splitlines() if line]
+    assert [event["event"] for event in events] == [
+        "request_failed", "request_completed"
+    ]
+    failure, completion = events
+    assert failure["level"] == "error"
+    assert failure["error_type"] == "RuntimeError"
+    assert "File " in failure["stack_trace"]
+    assert failure["request_id"] == completion["request_id"] == "failure-trace"
+    assert completion["status_code"] == 500
+    assert completion["path"] == "/devices"
+    assert "private-password-in-error" not in output
+    assert "private-query" not in output
+
+
+def test_registration_and_unknown_device_events_are_logged(
+    device_service: DeviceService,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    app_logger = logging.getLogger("app")
+    monkeypatch.setattr(app_logger, "handlers", [])
+    configure_logging()
+
+    device_service.register(make_device("RTR-LOG-101"))
+    with pytest.raises(DeviceNotFoundError):
+        device_service.get("unknown\nforged-log-line")
+    with pytest.raises(DeviceNotFoundError):
+        device_service.update_status("unknown-update", "offline")
+
+    events = [
+        json.loads(line) for line in capsys.readouterr().err.splitlines() if line
+    ]
+    assert [event["event"] for event in events] == [
+        "device_registered",
+    ]
+    assert [event["level"] for event in events] == ["info"]
+    assert [event["device_id"] for event in events] == [
+        "RTR-LOG-101",
+    ]
+    assert all(
+        set(event) == {"event", "level", "timestamp", "device_id"}
+        and datetime.fromisoformat(event["timestamp"].replace("Z", "+00:00"))
+        for event in events
+    )
+
+
+def test_successful_device_workflow_logs_events_with_request_context(
+    device_service: DeviceService,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    app_logger = logging.getLogger("app")
+    monkeypatch.setattr(app_logger, "handlers", [])
+    monkeypatch.setitem(
+        app.dependency_overrides, get_device_service, lambda: device_service
+    )
+    configure_logging()
+
+    device_id = "RTR-LOG-WORKFLOW-101"
+    register_request_id = "register-trace-101"
+    status_request_id = "status-trace-101"
+    payload = make_device(device_id).model_dump()
+    assert request(
+        "POST",
+        "/devices",
+        payload,
+        request_headers=[(b"x-request-id", register_request_id.encode())],
+    ) == (201, payload)
+    assert request(
+        "PATCH",
+        f"/devices/{device_id}/status",
+        {"status": "offline"},
+        request_headers=[(b"x-request-id", status_request_id.encode())],
+    ) == (200, {**payload, "status": "offline"})
+
+    events = [
+        json.loads(line)
+        for line in capsys.readouterr().err.splitlines()
+        if line
+    ]
+    completions = [event for event in events if event["event"] == "request_completed"]
+    assert [(event["path"], event["status_code"]) for event in completions] == [
+        ("/devices", 201),
+        ("/devices/{device_id}/status", 200),
+    ]
+    events = [event for event in events if event["event"] != "request_completed"]
+    assert [event["event"] for event in events] == [
+        "device_registration_requested",
+        "device_registered",
+        "offline_alert_created",
+        "device_status_changed",
+    ]
+    assert [event["request_id"] for event in events] == [
+        register_request_id,
+        register_request_id,
+        status_request_id,
+        status_request_id,
+    ]
+    assert all(event["device_id"] == device_id for event in events)
+    assert events[-1]["status"] == "offline"
+
+
+def test_configure_logging_is_idempotent_and_preserves_existing_handlers(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    root_logger = logging.getLogger()
+    app_logger = logging.getLogger("app")
+    existing_handler = logging.StreamHandler()
+    monkeypatch.setattr(root_logger, "handlers", [existing_handler])
+    monkeypatch.setattr(root_logger, "level", logging.WARNING)
+    monkeypatch.setattr(app_logger, "handlers", [])
+
+    configure_logging()
+    configured_handlers = tuple(app_logger.handlers)
+
+    assert root_logger.level == logging.INFO
+    assert root_logger.handlers == [existing_handler]
+    assert len(configured_handlers) == 1
+    assert app_logger.propagate is False
+
+    configure_logging()
+    assert tuple(app_logger.handlers) == configured_handlers
+
+
+def test_structured_logging_redacts_sensitive_fields(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setattr(logging.getLogger("app"), "handlers", [])
+    configure_logging()
+
+    structlog.get_logger("app.redaction_test").info(
+        "redaction_demo",
+        token="DEMO-DO-NOT-USE",
+        Password="fake",
+        API_KEY="fake",
+        Authorization="fake",
+        SECRET="fake",
+        device_id="RTR-TEST",
+        token_hint="safe-value",
+    )
+
+    output = capsys.readouterr().err
+    event = json.loads(output)
+    for key in ("token", "Password", "API_KEY", "Authorization", "SECRET"):
+        assert event[key] == "***"
+    assert event["device_id"] == "RTR-TEST"
+    assert event["token_hint"] == "safe-value"
+    assert "DEMO-DO-NOT-USE" not in output
 
 
 def test_register_duplicate_device_id_raises(
@@ -241,25 +512,28 @@ def test_list_devices_rejects_invalid_pagination(
 
 
 def test_request_id_is_returned_and_logged(
-    caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
+    monkeypatch.setattr(logging.getLogger("app"), "handlers", [])
+    configure_logging()
     messages: list[Message] = []
-    with caplog.at_level(logging.INFO, logger="app.main"):
-        status_code, _ = request(
-            "GET",
-            "/health",
-            sent_messages=messages,
-            request_headers=[(b"x-request-id", b"request-123")],
-        )
+    status_code, _ = request(
+        "GET",
+        "/health",
+        sent_messages=messages,
+        request_headers=[(b"x-request-id", b"request-123")],
+    )
 
     response_start = next(message for message in messages if message["type"] == "http.response.start")
     response_headers = dict(response_start["headers"])
     assert status_code == 200
     assert response_headers[b"x-request-id"] == b"request-123"
+    events = [json.loads(line) for line in capsys.readouterr().err.splitlines() if line]
     assert any(
-        record.message == "request completed"
-        and getattr(record, "request_id", None) == "request-123"
-        for record in caplog.records
+        event["event"] == "request_completed"
+        and event["request_id"] == "request-123"
+        for event in events
     )
 
 
