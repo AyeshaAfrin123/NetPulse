@@ -11,12 +11,21 @@ from fastapi.testclient import TestClient
 from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 
+from app.auth import get_current_user
 from app.db.database import get_session
-from app.db.models import AlertRow, DeviceRow
+from app.db.models import AlertRow, DeviceRow, UserRow
 from app.main import app
 from app.models import AlertResponse
 from app.repositories.contracts import DeviceRecord
 from app.repositories.sqlalchemy_device_repository import SQLAlchemyDeviceRepository
+
+
+@pytest.fixture(autouse=True)
+def authenticated_route_tests(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setitem(
+        app.dependency_overrides, get_current_user,
+        lambda: UserRow(username="test-admin", hashed_password="unused", role="admin"),
+    )
 
 
 @pytest.fixture

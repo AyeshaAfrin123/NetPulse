@@ -7,14 +7,19 @@ from uuid import uuid4
 
 import structlog
 from fastapi import FastAPI, Request, Response
+from fastapi.exception_handlers import request_validation_exception_handler
+from fastapi.exceptions import RequestValidationError
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, PlainTextResponse
 from starlette.middleware.base import RequestResponseEndpoint
 
 from app.db import models
+from app.config import CORS_ORIGINS
 from app.db.database import Base, engine
 from app.logging_config import configure_logging
 from app.routes.alerts import router as alerts_router
 from app.routes.analytics import router as analytics_router
+from app.routes.auth import router as auth_router
 from app.routes.devices import router as devices_router
 from app.routes.health import router as health_router
 from app.services.device_service import DeviceAlreadyExistsError, DeviceNotFoundError
@@ -31,6 +36,18 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 
 
 app = FastAPI(title="NetPulse", lifespan=lifespan)
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=CORS_ORIGINS,
+    allow_methods=["GET", "POST", "PATCH", "OPTIONS"],
+    allow_headers=["Authorization", "Content-Type", "X-Request-ID"],
+)
+
+_SECURITY_HEADERS = {
+    "X-Content-Type-Options": "nosniff",
+    "X-Frame-Options": "DENY",
+    "Referrer-Policy": "strict-origin-when-cross-origin",
+}
 
 
 @app.middleware("http")
@@ -54,6 +71,7 @@ async def request_id_middleware(
         response = await call_next(request)
         status_code = response.status_code
         response.headers["X-Request-ID"] = request_id
+        response.headers.update(_SECURITY_HEADERS)
         return response
     except Exception as error:
         # Exclude exception messages and source lines, which can contain secrets.
@@ -86,8 +104,17 @@ async def request_id_middleware(
 @app.exception_handler(Exception)
 async def unexpected_error_handler(request: Request, error: Exception) -> Response:
     request_id = getattr(request.state, "request_id", None)
-    headers = {"X-Request-ID": request_id} if request_id else None
+    headers = dict(_SECURITY_HEADERS)
+    if request_id:
+        headers["X-Request-ID"] = request_id
     return PlainTextResponse("Internal Server Error", status_code=500, headers=headers)
+
+
+@app.exception_handler(RequestValidationError)
+async def validation_error_handler(request: Request, error: RequestValidationError) -> Response:
+    if request.url.path == "/auth/login":
+        return JSONResponse(status_code=422, content={"detail": "Invalid login request"})
+    return await request_validation_exception_handler(request, error)
 
 
 @app.exception_handler(DeviceAlreadyExistsError)
@@ -126,3 +153,4 @@ app.include_router(devices_router)
 app.include_router(alerts_router)
 app.include_router(analytics_router)
 app.include_router(health_router)
+app.include_router(auth_router)

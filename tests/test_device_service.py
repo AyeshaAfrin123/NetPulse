@@ -13,7 +13,9 @@ from sqlalchemy.orm import Session, sessionmaker
 from starlette.types import Message
 
 from app.container import get_device_service
+from app.auth import get_current_user
 from app.db import database
+from app.db.models import UserRow
 from app.logging_config import configure_logging
 from app.main import app
 from app.models import AlertResponse, DeviceCreate
@@ -26,6 +28,14 @@ from app.services.device_service import (
     DeviceNotFoundError,
     DeviceService,
 )
+
+
+@pytest.fixture(autouse=True)
+def authenticated_route_tests(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setitem(
+        app.dependency_overrides, get_current_user,
+        lambda: UserRow(username="test-admin", hashed_password="unused", role="admin"),
+    )
 
 
 @pytest.fixture(params=["memory", "sqlalchemy"])

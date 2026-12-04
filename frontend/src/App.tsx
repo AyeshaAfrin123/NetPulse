@@ -1,9 +1,12 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import AnalyticsPanel from './AnalyticsPanel'
 import type { AnalyticsState } from './AnalyticsPanel'
+import { useAuth } from './authContext'
+import type { Session } from './authContext'
 import DeviceForm from './DeviceForm'
-import { getDeviceAnalytics, listDevices } from './deviceApi'
+import { getDeviceAnalytics, listDevices, updateDeviceStatus } from './deviceApi'
 import type { Device, DeviceFilters } from './deviceApi'
+import LoginPage from './LoginPage'
 import './App.css'
 
 type DeviceState =
@@ -14,6 +17,21 @@ type DeviceState =
 type FilteredResult = DeviceFilters & { refresh: number; state: DeviceState }
 
 function App() {
+  const { session } = useAuth()
+  return session ? <Dashboard /> : <LoginPage />
+}
+
+function Dashboard() {
+  const { session, logout } = useAuth()
+  if (!session) throw new Error('Dashboard requires an authenticated session.')
+  return <AuthenticatedDashboard session={session} logout={logout} />
+}
+
+function AuthenticatedDashboard({ session, logout }: {
+  session: Session
+  logout: () => void
+}) {
+  const { api, user } = session
   const [state, setState] = useState<DeviceState>({ status: 'loading' })
   const [analyticsState, setAnalyticsState] = useState<AnalyticsState>({ status: 'loading' })
   const [filteredResult, setFilteredResult] = useState<FilteredResult | null>(null)
@@ -23,13 +41,18 @@ function App() {
   const [showForm, setShowForm] = useState(false)
   const [success, setSuccess] = useState(false)
   const [refresh, setRefresh] = useState(0)
+  const [updating, setUpdating] = useState<string | null>(null)
+  const [updateError, setUpdateError] = useState('')
+  const updateRequest = useRef<AbortController | null>(null)
+
+  useEffect(() => () => updateRequest.current?.abort(), [])
 
   useEffect(() => {
     const controller = new AbortController()
 
     async function loadDevices() {
       try {
-        const data = await listDevices(controller.signal)
+        const data = await listDevices(api, controller.signal)
         if (!controller.signal.aborted) {
           setState({ status: 'ready', devices: data })
         }
@@ -45,14 +68,14 @@ function App() {
 
     void loadDevices()
     return () => controller.abort()
-  }, [refresh])
+  }, [api, refresh])
 
   useEffect(() => {
     const controller = new AbortController()
 
     async function loadAnalytics() {
       try {
-        const data = await getDeviceAnalytics(controller.signal)
+        const data = await getDeviceAnalytics(api, controller.signal)
         if (!controller.signal.aborted) setAnalyticsState({ status: 'ready', data })
       } catch (error: unknown) {
         if (!controller.signal.aborted) {
@@ -66,7 +89,7 @@ function App() {
 
     void loadAnalytics()
     return () => controller.abort()
-  }, [refresh])
+  }, [api, refresh])
 
   useEffect(() => {
     if (!search && !status && !deviceType) return
@@ -75,7 +98,7 @@ function App() {
 
     async function loadFilteredDevices() {
       try {
-        const devices = await listDevices(controller.signal, filters)
+        const devices = await listDevices(api, controller.signal, filters)
         if (!controller.signal.aborted) {
           setFilteredResult({ ...filters, refresh, state: { status: 'ready', devices } })
         }
@@ -94,7 +117,7 @@ function App() {
 
     void loadFilteredDevices()
     return () => controller.abort()
-  }, [search, status, deviceType, refresh])
+  }, [api, search, status, deviceType, refresh])
 
   function handleRegistrationSuccess() {
     setShowForm(false)
@@ -102,6 +125,27 @@ function App() {
     setState({ status: 'loading' })
     setAnalyticsState({ status: 'loading' })
     setRefresh((current) => current + 1)
+  }
+
+  async function handleStatusUpdate(device: Device) {
+    const controller = new AbortController()
+    updateRequest.current = controller
+    setUpdateError('')
+    setUpdating(device.device_id)
+    try {
+      await updateDeviceStatus(api, device, controller.signal)
+      if (!controller.signal.aborted) {
+        setState({ status: 'loading' })
+        setAnalyticsState({ status: 'loading' })
+        setRefresh((current) => current + 1)
+      }
+    } catch (reason: unknown) {
+      if (!controller.signal.aborted) {
+        setUpdateError(reason instanceof Error ? reason.message : 'Unable to update device status.')
+      }
+    } finally {
+      if (!controller.signal.aborted) setUpdating(null)
+    }
   }
 
   const analytics = analyticsState.status === 'ready' ? analyticsState.data : null
@@ -136,6 +180,10 @@ function App() {
             <h1>NetPulse</h1>
             <p>Network monitoring dashboard</p>
           </div>
+          <div className="account-controls">
+            <span>{user.username} <span className="account-role">{user.role}</span></span>
+            <button type="button" className="logout-button" onClick={logout}>Log out</button>
+          </div>
         </div>
       </header>
       <main id="main">
@@ -144,7 +192,7 @@ function App() {
             <h2>Network overview</h2>
             <p>Device inventory and current network status.</p>
           </div>
-          {!showForm && (
+          {user.role === 'admin' && !showForm && (
             <button type="button" className="primary-button" onClick={() => {
               setSuccess(false)
               setShowForm(true)
@@ -153,7 +201,7 @@ function App() {
         </div>
         {success && <p className="success-message" role="status">Device registered successfully.</p>}
         {showForm && (
-          <DeviceForm onCancel={() => setShowForm(false)} onSuccess={handleRegistrationSuccess} />
+          <DeviceForm api={api} onCancel={() => setShowForm(false)} onSuccess={handleRegistrationSuccess} />
         )}
         <section aria-label="Device summary" className="summary-grid">
           {summaries.map((summary) => (
@@ -168,6 +216,7 @@ function App() {
             <h2 id="inventory-heading">Device inventory</h2>
             <p>Records from your NetPulse API</p>
           </div>
+          {updateError && <p className="form-error inventory-error" role="alert">{updateError}</p>}
           <div className="inventory-filters">
             <label>
               Search devices
@@ -218,7 +267,6 @@ function App() {
           {inventoryState.status === 'error' && (
             <div className="state-message error" role="alert">
               <p>{inventoryState.message}</p>
-              <p>Check that FastAPI is running at http://127.0.0.1:8000, then refresh this page.</p>
             </div>
           )}
           {inventoryState.status === 'ready' && inventoryState.devices.length === 0 && (
@@ -237,6 +285,7 @@ function App() {
                     <th scope="col">Type</th>
                     <th scope="col">IP address</th>
                     <th scope="col">Status</th>
+                    {user.role === 'admin' && <th scope="col">Action</th>}
                   </tr>
                 </thead>
                 <tbody>
@@ -247,6 +296,14 @@ function App() {
                       <td className="device-type">{device.device_type}</td>
                       <td className="ip-address">{device.ip_address}</td>
                       <td><span className={`status-badge ${device.status}`}>{device.status}</span></td>
+                      {user.role === 'admin' && (
+                        <td><button type="button" className="secondary-button status-action"
+                          disabled={updating !== null}
+                          onClick={() => void handleStatusUpdate(device)}
+                          aria-label={`Mark ${device.name} (${device.device_id}) ${device.status === 'online' ? 'offline' : 'online'}`}>
+                          {updating === device.device_id ? 'Updating...' : `Mark ${device.status === 'online' ? 'offline' : 'online'}`}
+                        </button></td>
+                      )}
                     </tr>
                   ))}
                 </tbody>

@@ -19,6 +19,70 @@ when read from SQLite; naive timestamps are interpreted as UTC. Legacy `Device`
 records store NULL for type, IP address, and status; complete records require all
 three fields. Both forms round-trip without changing the Pydantic schemas.
 
+## Authentication and authorization
+
+Startup also creates an initially empty `users` table with a unique indexed
+username, password-hash field, `admin`/`viewer` role constraint, active flag and
+UTC creation time.
+`create_all()` adds missing tables but does not migrate existing table schemas.
+
+`POST /auth/login` accepts `{"username": "...", "password": "..."}` and returns
+a bearer access token. Send it as `Authorization: Bearer <token>` on protected
+requests; in Swagger, use **Authorize**. `GET /auth/me` returns the current
+profile without the password hash. Invalid credentials or tokens receive a
+generic 401 with `WWW-Authenticate: Bearer`; insufficient role receives 403.
+
+| Route | Anonymous | Viewer | Admin |
+| --- | --- | --- | --- |
+| `GET /health`, `POST /auth/login`, `/docs`, `/openapi.json` | Allowed | Allowed | Allowed |
+| `GET /auth/me`, device reads and probe, alerts, analytics | 401 | Allowed | Allowed |
+| `POST /devices`, `PATCH /devices/{device_id}/status` | 401 | 403 | Allowed |
+
+Passwords are stored as salted Argon2 hashes and verified, not decrypted. JWTs
+are signed with HS256, not encrypted; their contents are readable. The server
+validates signature, algorithm, issued-at and expiry, with a 30-minute lifetime.
+The token is bound to the user's ID and creation time, and each request checks
+the current database user, active flag and role. Deactivation, deletion or a role
+change therefore takes effect on the next request.
+
+Configuration comes from environment variables or an optional root `.env`
+(environment variables take precedence); see [`.env.example`](.env.example).
+Set `JWT_SECRET_KEY` to a strong random secret of at least 32 characters. If
+unset, NetPulse generates and persists a random local signing key in the ignored
+root `.jwt-secret` file. Keep this file private and stable across restarts;
+changing or deleting the key invalidates outstanding tokens. For deployment,
+provide a securely managed shared secret and use HTTPS. `CORS_ORIGINS` is a
+comma-separated list of explicit origins; it defaults to the local Vite origins
+on port 5173. CORS is not an authorization mechanism.
+
+### Local demonstration accounts
+
+Open the ignored root `.env` in a local editor and set
+`DEMO_ADMIN_PASSWORD` and `DEMO_VIEWER_PASSWORD` to distinct strong passwords,
+each 12-1024 characters. Do not send passwords in chat, paste them into shell
+commands or commit the file. The commented examples in `.env.example` are
+placeholders, not usable credentials. Then, from the project root:
+
+```bash
+python -m scripts.seed_users
+python -m scripts.seed_users
+```
+
+The command creates `demo_admin` and `demo_viewer` if missing; the second run
+skips them. Existing passwords and other account details are never overwritten.
+If a demo username is inactive or has a different role, the command refuses to
+change it and rolls back. Changing `.env` after seeding does not reset an existing
+account's password. The seed requires the existing database and never modifies
+devices or alerts.
+
+The React login keeps the token and profile in memory only. Logging out removes
+them and unmounts dashboard data; a browser refresh clears memory and requires a
+new login. The UI hides write controls for viewers, but the backend remains the
+authorization boundary. Requests returning 401 end the session; a 403 shows a
+permission error without signing out. There is no password-reset, MFA,
+refresh-token, individual token-revocation list or production login-rate-limiting
+facility. See [SECURITY_ASSESSMENT.md](SECURITY_ASSESSMENT.md) before deployment.
+
 ## Logging
 
 At startup, NetPulse integrates structlog with standard Python logging and emits
@@ -42,8 +106,9 @@ letters, digits, underscores, or hyphens; otherwise NetPulse generates an ID.
 The response returns the chosen ID in the same header. Use a fresh request ID
 per request when possible. Uvicorn startup and access logs remain plain text.
 
-Redaction masks top-level fields named `password`, `token`, `api_key`,
-`authorization`, or `secret`, regardless of case. This is a last-resort safety
+Redaction masks top-level fields named `password`, `hashed_password`, `token`,
+`access_token`, `api_key`, `authorization`, or `secret`, regardless of case.
+This is a last-resort safety
 net: never log whole request bodies, credentials, personal data, connection URLs,
 or nested sensitive structures. Do not put secrets in paths or query strings.
 Application request logs omit query strings and bodies.
@@ -91,10 +156,10 @@ device or changing its status or alerts.
 ```bash
 source .venv/bin/activate
 python -m pip install -r requirements.txt
-python -m uvicorn app.main:app --reload
+python -m uvicorn app.main:app --reload --port 8001
 ```
 
-Open http://127.0.0.1:8000/docs for the Swagger walkthrough.
+Open http://127.0.0.1:8001/docs for the Swagger walkthrough.
 
 ### Frontend
 
@@ -108,15 +173,16 @@ npm run build
 npm run dev
 ```
 
-Open the local URL printed by Vite (usually http://localhost:5173).
-The development server proxies `/devices` and `/analytics` to
-http://127.0.0.1:8000 without rewriting the API paths. The dashboard fetches
-device inventory and analytics on page load; summary cards and analytics use
-the API's full-inventory counts. Use **Add Device** to register a device;
+Open the local URL printed by Vite (usually http://localhost:5173). Sign in with
+an existing account. The development server proxies `/auth`, `/devices` and
+`/analytics` to http://127.0.0.1:8001 without rewriting the API paths. After
+login the dashboard fetches device inventory and analytics; summary cards and
+analytics use the API's full-inventory counts. Admins can use **Add Device** to register a device;
 the dashboard refreshes the inventory and analytics after a successful registration.
+Admins can also change status from the inventory; viewers cannot see these controls.
 Search and status/type filters request matching inventory from the API; summary
 cards continue to represent all devices. **Clear Filters** restores the full list.
-Production hosting must also forward `/devices` and `/analytics` to FastAPI;
+Production hosting must also forward `/auth`, `/devices` and `/analytics` to FastAPI;
 the Vite development proxy is not included in the static build.
 
 Uvicorn is the ASGI server; FastAPI is the ASGI application. ASGI supports async
@@ -179,4 +245,7 @@ the engines afterward; TestClient tests override `get_session` with a temporary
 session using the same commit/rollback boundary and clear the override on teardown.
 Tests never use the normal `netpulse.db`. The original
 in-memory service cases and `asyncio.run` probe checks remain covered alongside
-SQLite persistence, HTTP errors, alerts, and transaction rollback.
+SQLite persistence, HTTP errors, alerts, and transaction rollback. Existing
+route-behavior tests use an admin dependency override; separate authentication
+tests exercise real tokens and database-backed role checks without that override.
+Seed tests use isolated databases and never read real `.env` passwords.
